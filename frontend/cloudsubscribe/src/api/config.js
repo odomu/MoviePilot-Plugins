@@ -7,6 +7,9 @@ export function createConfigApi(client) {
     uiOptions(scope = "base", { refresh = false } = {}) {
       return client.get(`ui_options${buildQuery({ scope, refresh: refresh || undefined })}`)
     },
+    load() {
+      return client.get("config/load")
+    },
     save(payload) {
       return client.post("config/save", payload)
     },

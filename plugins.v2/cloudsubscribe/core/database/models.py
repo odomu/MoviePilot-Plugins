@@ -163,3 +163,12 @@ class PluginConfigRecord(CloudSubscribeBase):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
     updated_at: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     payload: Mapped[Dict[str, Any]] = mapped_column(JSON, nullable=False)
+
+
+class PluginMetaRecord(CloudSubscribeBase):
+    """独立库的键值元数据，用于记录一次性迁移等完成标记。"""
+
+    __tablename__ = "plugin_meta"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[Dict[str, Any]] = mapped_column(JSON, nullable=False)

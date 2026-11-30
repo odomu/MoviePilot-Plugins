@@ -137,6 +137,14 @@ class ConfigApi(OwnerDelegator):
             logger.error(f"应用待更新配置失败，将在下次同步前重试：{error}")
             return False
 
+    def api_vue_load_config(self) -> dict:
+        """返回独立库中的配置，供 Vue 配置页覆盖宿主下发的平台配置。"""
+        try:
+            return {"success": True, "data": self.get_config() or {}}
+        except Exception as error:
+            logger.error(f"读取插件独立配置失败：{error}")
+            return {"success": False, "message": str(error)}
+
     async def api_vue_save_config(self, request: Request) -> dict:
         """在 Vue 配置页内保存配置，避免触发宿主关闭弹窗。"""
         try:
@@ -152,7 +160,7 @@ class ConfigApi(OwnerDelegator):
             checkin_error = self._validate_checkin_config(payload)
             if checkin_error:
                 return {"success": False, "message": checkin_error}
-            # 宿主 update_config 仅在真正失败时返回 False，None 表示配置未变化。
+            # 保存到插件独立库，宿主平台的 plugininstance 配置不再参与运行。
             if self.update_config(payload) is False:
                 return {"success": False, "message": "配置保存失败，请重试"}
             clear_ui_options_cache()

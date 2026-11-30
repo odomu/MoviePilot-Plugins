@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from threading import RLock
 from typing import Any, Dict, Mapping
 
@@ -16,6 +17,7 @@ class CloudSubscribeDataStore:
     HISTORY_KEY = "history"
     OFFLINE_PENDING_KEY = "pending_offline_strm"
     SCHEDULE_KEY = "checkin_schedule_state"
+    CONFIG_MIGRATION_KEY = "config_migrated_from_platform"
     RUNTIME_KEYS = {
         "account_info_cache",
     }
@@ -180,6 +182,19 @@ class CloudSubscribeDataStore:
         """配置最后写入时间，0 表示独立库中尚无配置。"""
         self.initialize()
         return self.repositories.config.updated_at()
+
+    def config_migrated(self) -> bool:
+        """独立库是否已完成平台配置的一次性自动迁移。"""
+        self.initialize()
+        return bool(self.repositories.meta.get(self.CONFIG_MIGRATION_KEY))
+
+    def mark_config_migrated(self) -> None:
+        """记录平台配置已迁移，后续启动不再读取平台配置。"""
+        self.initialize()
+        self.repositories.meta.set(
+            self.CONFIG_MIGRATION_KEY,
+            {"migrated_at": int(time.time())},
+        )
 
     def close(self) -> None:
         self.manager.close()

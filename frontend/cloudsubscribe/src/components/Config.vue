@@ -720,6 +720,7 @@ const isMobile = computed(
   () => (display?.smAndDown?.value ?? false) || (typeof window !== "undefined" && window.innerWidth <= 768),
 )
 const config = reactive(JSON.parse(JSON.stringify(props.initialConfig || {})))
+let privateConfigLoaded = false
 const activeTab = ref("basic")
 
 function onNavClick(val, event) {
@@ -1760,6 +1761,18 @@ onMounted(async () => {
   window.addEventListener("message", handleHdhiveOAuthMessage)
   emit("layout", { maxWidth: "62rem" })
   try {
+    const response = await pluginApi.config.load()
+    if (response?.success === false) throw new Error(response.message || "读取插件配置失败")
+    const stored = response?.data
+    if (stored && typeof stored === "object") {
+      Object.keys(config).forEach((key) => delete config[key])
+      Object.assign(config, JSON.parse(JSON.stringify(stored)))
+    }
+    privateConfigLoaded = true
+  } catch (e) {
+    notify(`读取插件独立配置失败：${e.message || e}`, "error")
+  }
+  try {
     await Promise.all([loadOptions("base"), loadOptions("search")])
   } catch (e) {
     notify(`加载配置选项失败：${e.message || e}`, "warning")
@@ -1783,6 +1796,7 @@ onBeforeUnmount(() => {
 watch(
   () => props.initialConfig,
   (value) => {
+    if (privateConfigLoaded) return
     Object.assign(config, JSON.parse(JSON.stringify(value || {})))
   },
   { deep: true },

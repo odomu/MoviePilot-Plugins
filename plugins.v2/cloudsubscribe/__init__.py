@@ -284,26 +284,35 @@ class CloudSubscribe(_PluginBase):
             self.__dict__["_cloudsubscribe_data_store"] = store
         return store
 
+    def get_config(self, plugin_id: Optional[str] = None) -> Any:
+        """读取配置，本插件固定使用独立库中的 plugin_config 单行记录。"""
+        if plugin_id and plugin_id != self.__class__.__name__:
+            return super().get_config(plugin_id=plugin_id)
+        return self._get_data_store().load_config()
+
+    def update_config(
+            self, config: Dict[str, Any], plugin_id: Optional[str] = None
+    ) -> Optional[bool]:
+        """保存配置到独立库，不再写平台 plugininstance.config_data。"""
+        if plugin_id and plugin_id != self.__class__.__name__:
+            return super().update_config(config=config, plugin_id=plugin_id)
+        self._get_data_store().save_config(config or {})
+        return True
+
     def get_data(self, key: Optional[str] = None, plugin_id: Optional[str] = None) -> Any:
         """读取插件业务数据与可恢复运行状态，统一使用私有库。"""
-        target_plugin = plugin_id or self.__class__.__name__
-        if target_plugin == self.__class__.__name__ and key:
-            if CloudSubscribeDataStore.handles(key):
-                return self._get_data_store().load(key)
-            return None
-        return super().get_data(key=key, plugin_id=plugin_id)
+        if key and CloudSubscribeDataStore.handles(key):
+            return self._get_data_store().load(key)
+        return None
 
     def save_data(
             self, key: str, value: Any, plugin_id: Optional[str] = None
     ) -> None:
-        """保存插件数据"""
-        target_plugin = plugin_id or self.__class__.__name__
-        if target_plugin == self.__class__.__name__:
-            if CloudSubscribeDataStore.handles(key):
-                self._get_data_store().save(key, value)
-                return
-            raise ValueError(f"未声明的数据键不能写入 PluginData：{key}")
-        super().save_data(key=key, value=value, plugin_id=plugin_id)
+        """保存插件数据到私有库，不再回退平台 PluginData。"""
+        if CloudSubscribeDataStore.handles(key):
+            self._get_data_store().save(key, value)
+            return
+        raise ValueError(f"未声明的数据键不能写入私有库：{key}")
 
     def _get_component(self, component_type):
         return get_component(self, component_type, "_plugin_components")
@@ -436,8 +445,15 @@ class CloudSubscribe(_PluginBase):
         self._offline_monitor_lock = RLock()
         self._offline_scheduler_lock = RLock()
         # 初始化独立数据库并修复历史分组键。
-        self._get_data_store().initialize()
-        self._apply_plugin_config(config, reset_runtime=True)
+        store = self._get_data_store()
+        store.initialize()
+        if not store.config_migrated():
+            # 平台配置是升级前唯一在用的配置源，首次启动时整体迁入独立库并落标记。
+            if config:
+                store.save_config(dict(config))
+            store.mark_config_migrated()
+        stored_config = store.load_config()
+        self._apply_plugin_config(stored_config, reset_runtime=True)
 
     def _apply_plugin_config(
             self, config: Optional[Dict[str, Any]], reset_runtime: bool = False

@@ -22,6 +22,7 @@ from .models import (
     HistoryRecord,
     OfflinePendingTask,
     PluginConfigRecord,
+    PluginMetaRecord,
     PointBudgetRecord,
 )
 from ..history import history_group_key
@@ -874,6 +875,23 @@ class PluginConfigRepository(DbOper):
         return int(row.updated_at or 0) if row else 0
 
 
+class PluginMetaRepository(DbOper):
+
+    @db_update
+    def set(self, key: str, value: Dict[str, Any], db: Session = None) -> None:
+        values = {"key": str(key), "value": copy.deepcopy(dict(value or {}))}
+        statement = sqlite_insert(PluginMetaRecord).values(**values)
+        db.execute(statement.on_conflict_do_update(
+            index_elements=[PluginMetaRecord.key],
+            set_={"value": statement.excluded.value},
+        ))
+
+    @db_query
+    def get(self, key: str, db: Session = None) -> Dict[str, Any]:
+        row = PluginMetaRecord.get(db, str(key))
+        return copy.deepcopy(row.value) if row and row.value else {}
+
+
 class CloudSubscribeRepositories:
     def __init__(
             self,
@@ -887,4 +905,5 @@ class CloudSubscribeRepositories:
         self.budget = PointBudgetRepository(manager, db)
         self.account = AccountSnapshotRepository(manager, db)
         self.auth = AuthSessionRepository(manager, db)
+        self.meta = PluginMetaRepository(manager, db)
         self.config = PluginConfigRepository(manager, db)

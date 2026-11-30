@@ -266,6 +266,13 @@ class MoviePilotRegistration(OwnerDelegator):
                 "summary": "后台并发搜索指定媒体的网盘及磁力资源",
             },
             {
+                "path": "/config/load",
+                "endpoint": self.api_vue_load_config,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "读取插件独立库配置",
+            },
+            {
                 "path": "/config/save",
                 "endpoint": self.api_vue_save_config,
                 "methods": ["POST"],
