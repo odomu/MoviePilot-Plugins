@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import random
+import uuid
 import zlib
 from datetime import datetime, timedelta, timezone
 from threading import RLock
-from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
+from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urlparse
 
 import requests
@@ -63,10 +64,12 @@ class P123Client:
 
     BASE_URL = "https://yun.123pan.com/b/api"
     LOGIN_URL = "https://login.123pan.com/api"
+    QR_LOGIN_BASE = "https://user.123pan.cn/api"
 
-    def __init__(self, token: str = "", timeout: int = 30):
+    def __init__(self, token: str = "", timeout: int = 30, login_uuid: str = ""):
         self.token = str(token or "").strip().removeprefix("Bearer ").strip()
         self.timeout = max(5, min(int(timeout or 30), 300))
+        self.login_uuid = str(login_uuid or "").strip()
         self.session = requests.Session()
 
     def close(self) -> None:
@@ -78,8 +81,10 @@ class P123Client:
             "referer": "https://yun.123pan.com/",
             "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
             "platform": "web",
-            "app-version": "3",
+            "app-version": "132",
         }
+        if self.login_uuid:
+            headers["LoginUuid"] = self.login_uuid
         if self.token:
             headers["authorization"] = f"Bearer {self.token}"
         if custom:
@@ -109,8 +114,9 @@ class P123Client:
 
         parsed = urlparse(url)
         req_params = dict(params or {})
+        platform = str((headers or {}).get("platform") or "web").strip().lower()
         if "123pan.com" in parsed.netloc and method.upper() != "PUT":
-            sign_key, sign_val = sign_path(parsed.path, "web", "3")
+            sign_key, sign_val = sign_path(parsed.path, platform or "web", "3")
             req_params[sign_key] = sign_val
 
         req_headers = self._headers(headers)
@@ -139,289 +145,82 @@ class P123Client:
         """获取当前用户信息与容量。"""
         return self.request("user/info", method="GET")
 
+    @staticmethod
+    def _qr_headers(login_uuid: str) -> Dict[str, str]:
+        return {
+            "origin": "https://user.123pan.cn",
+            "referer": "https://user.123pan.cn/",
+            "content-type": "application/json;charset=UTF-8",
+            "platform": "web",
+            "app-version": "132",
+            "LoginUuid": login_uuid,
+            "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                          "AppleWebKit/537.36 (KHTML, like Gecko) "
+                          "Chrome/140.0.0.0 Safari/537.36",
+        }
+
     @classmethod
-    def login_qrcode_generate(cls, timeout: int = 30) -> dict:
-        """生成扫码登录参数。"""
-        session = requests.Session()
+    def login_qrcode_generate(
+            cls, timeout: int = 30, session: requests.Session | None = None,
+            login_uuid: str = "",
+    ) -> dict:
+        """生成扫码登录参数；同一二维码必须复用 session 与 loginuuid。"""
+        owner = session is None
+        session = session or requests.Session()
         try:
             resp = session.get(
-                f"{cls.LOGIN_URL}/user/qr-code/generate",
-                headers={
-                    "origin": "https://yun.123pan.com",
-                    "referer": "https://yun.123pan.com/",
-                    "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                },
+                f"{cls.QR_LOGIN_BASE}/user/qr-code/generate",
+                headers=cls._qr_headers(login_uuid or uuid.uuid4().hex),
                 timeout=timeout,
             )
             resp.raise_for_status()
             return resp.json()
         finally:
-            session.close()
+            if owner:
+                session.close()
 
     @classmethod
-    def login_qrcode_result(cls, uni_id: str, timeout: int = 30) -> dict:
-        """轮询扫码状态。"""
-        session = requests.Session()
+    def login_qrcode_result(
+            cls, uni_id: str, timeout: int = 30,
+            session: requests.Session | None = None, login_uuid: str = "",
+    ) -> dict:
+        """轮询扫码状态；必须与生成二维码使用同一 session 与 loginuuid。"""
+        owner = session is None
+        session = session or requests.Session()
         try:
             resp = session.get(
-                f"{cls.LOGIN_URL}/user/qr-code/result",
+                f"{cls.QR_LOGIN_BASE}/user/qr-code/result",
                 params={"uniID": uni_id},
-                headers={
-                    "origin": "https://yun.123pan.com",
-                    "referer": "https://yun.123pan.com/",
-                    "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                },
+                headers=cls._qr_headers(login_uuid or uuid.uuid4().hex),
                 timeout=timeout,
             )
             resp.raise_for_status()
             return resp.json()
         finally:
-            session.close()
-
-    def list_files(
-            self,
-            parent_id: Union[int, str] = 0,
-            page: int = 1,
-            limit: int = 100,
-            order_by: str = "file_id",
-            order_direction: str = "desc",
-            next_val: Union[int, str] = 0,
-    ) -> dict:
-        """查询文件列表（保持 driveId 和 parentFileId 驼峰大小写）。"""
-        params = {
-            "driveId": 0,
-            "limit": int(limit),
-            "next": int(next_val) if str(next_val).isdigit() else 0,
-            "orderBy": str(order_by),
-            "orderDirection": str(order_direction),
-            "parentFileId": int(parent_id) if str(parent_id).isdigit() else 0,
-            "trashed": "false",
-            "SearchData": "",
-            "Page": int(page),
-            "OnlyLookAbnormalFile": "0",
-            "event": "homeListFile",
-            "operateType": "4",
-            "inDirectSpace": "false",
-        }
-        return self.request("file/list/new", method="GET", params=params)
-
-    def get_download_info(self, payload: Mapping[str, Any]) -> dict:
-        """获取下载直链。"""
-        body = {
-            "driveId": 0,
-            "etag": str(payload.get("etag") or payload.get("Etag") or "").strip(),
-            "fileId": int(payload.get("file_id") or payload.get("FileID") or payload.get("fileId") or 0),
-            "fileName": str(payload.get("file_name") or payload.get("FileName") or payload.get("fileName") or ""),
-            "s3keyFlag": str(payload.get("s3_key_flag") or payload.get("S3KeyFlag") or "").strip(),
-            "size": int(payload.get("size") or payload.get("Size") or 0),
-            "type": int(payload.get("type") or payload.get("Type") or 0),
-        }
-        return self.request("file/download_info", method="POST", json=body)
-
-    def create_folder(self, name: str, parent_id: Union[int, str] = 0) -> dict:
-        """新建目录。"""
-        body = {
-            "driveId": 0,
-            "etag": "",
-            "fileName": str(name).strip(),
-            "parentFileId": int(parent_id or 0),
-            "size": 0,
-            "type": 1,
-        }
-        return self.request("file/upload_request", method="POST", json=body)
-
-    def move(self, file_ids: Union[int, str, List[Union[int, str]]], parent_id: Union[int, str] = 0) -> dict:
-        """移动文件或目录。"""
-        if isinstance(file_ids, (list, tuple, set)):
-            ids = [int(fid) for fid in file_ids if str(fid).isdigit()]
-        else:
-            ids = [int(file_ids)] if str(file_ids).isdigit() else []
-        body = {
-            "fileIdList": [{"FileId": fid} for fid in ids],
-            "parentFileId": int(parent_id or 0),
-        }
-        return self.request("file/mod_pid", method="POST", json=body)
-
-    def rename(self, file_id: Union[int, str], new_name: str) -> dict:
-        """重命名文件或目录。"""
-        body = {
-            "driveId": 0,
-            "fileId": int(file_id),
-            "fileName": str(new_name),
-        }
-        return self.request("file/rename", method="POST", json=body)
-
-    def trash(self, file_ids: Union[int, str, List[Union[int, str]]]) -> dict:
-        """移入回收站。"""
-        if isinstance(file_ids, (list, tuple, set)):
-            ids = [int(fid) for fid in file_ids if str(fid).isdigit()]
-        else:
-            ids = [int(file_ids)] if str(file_ids).isdigit() else []
-        body = {
-            "driveId": 0,
-            "operation": True,
-            "fileTrashInfoList": [{"FileId": fid} for fid in ids],
-        }
-        return self.request("file/trash", method="POST", json=body)
-
-    def list_share(
-            self,
-            share_key: str,
-            share_pwd: str = "",
-            parent_id: Union[int, str] = 0,
-            page: int = 1,
-            limit: int = 100,
-            order_by: str = "file_name",
-            order_direction: str = "asc",
-    ) -> dict:
-        """查询分享文件列表。"""
-        params = {
-            "limit": int(limit),
-            "next": 0,
-            "orderBy": str(order_by),
-            "orderDirection": str(order_direction),
-            "Page": int(page),
-            "parentFileId": int(parent_id or 0),
-            "ShareKey": str(share_key),
-            "SharePwd": str(share_pwd or ""),
-        }
-        return self.request("share/get", method="GET", params=params)
-
-    def transfer_share(
-            self,
-            share_key: str,
-            share_pwd: str = "",
-            file_list: Optional[List[Mapping[str, Any]]] = None,
-            parent_id: Union[int, str] = 0,
-    ) -> dict:
-        """从分享转存文件到网盘。"""
-        normalized = []
-        for item in (file_list or []):
-            normalized.append({
-                "drive_id": 0,
-                "file_id": item.get("file_id") or item.get("id"),
-                "file_name": item.get("file_name") or item.get("name"),
-                "etag": item.get("etag") or item.get("md5") or "",
-                "size": int(item.get("size") or 0),
-                "type": int(item.get("type") or 0),
-                "parent_file_id": int(parent_id or 0),
-                "s3_key_flag": item.get("s3_key_flag") or "",
-            })
-        body = {
-            "share_key": str(share_key),
-            "share_pwd": str(share_pwd or ""),
-            "current_level": 1,
-            "event": "transfer",
-            "file_list": normalized,
-        }
-        return self.request("file/copy/async", method="POST", json=body)
-
-    def add_offline(self, url: str, upload_dir: Union[int, str] = 0) -> dict:
-        """添加离线下载任务。"""
-        body = {
-            "url": str(url).strip(),
-            "upload_dir": int(upload_dir or 0),
-        }
-        return self.request("offline_download/upload/seed", method="POST", json=body)
-
-    def list_offline(self, page: int = 1, page_size: int = 100, status_arr: Optional[List[int]] = None) -> dict:
-        """查询离线任务列表。"""
-        body = {
-            "current_page": int(page),
-            "page_size": int(page_size),
-            "status_arr": status_arr if status_arr is not None else [0, 1, 2, 3, 4],
-        }
-        return self.request("offline_download/task/list", method="POST", json=body)
-
-    def delete_offline(self, task_ids: Union[int, str, List[Union[int, str]]]) -> dict:
-        """删除离线下载任务。"""
-        if isinstance(task_ids, (list, tuple, set)):
-            ids = [int(x) if str(x).isdigit() else str(x) for x in task_ids]
-        else:
-            ids = [int(task_ids) if str(task_ids).isdigit() else str(task_ids)]
-        return self.request("offline_download/task/delete", method="POST", json={"task_ids": ids})
-
-    def abort_offline(self, task_ids: Union[int, str, List[Union[int, str]]], is_abort: bool = False) -> dict:
-        """重试或终止离线任务。"""
-        if isinstance(task_ids, (list, tuple, set)):
-            ids = [int(x) if str(x).isdigit() else str(x) for x in task_ids]
-        else:
-            ids = [int(task_ids) if str(task_ids).isdigit() else str(task_ids)]
-        body = {
-            "task_ids": ids,
-            "is_abort": bool(is_abort),
-            "all": False,
-        }
-        return self.request("offline_download/task/abort", method="POST", json=body)
-
-    def init_upload(self, filename: str, size: int, etag: str, parent_id: Union[int, str] = 0) -> dict:
-        """请求秒传与上传初始化。"""
-        body = {
-            "driveId": 0,
-            "duplicate": 2,
-            "etag": str(etag or "").lower(),
-            "fileName": str(filename),
-            "parentFileId": int(parent_id or 0),
-            "size": int(size),
-            "type": 0,
-        }
-        return self.request("file/upload_request", method="POST", json=body)
-
-    def get_upload_url(self, bucket: str, key: str, upload_id: str, storage_node: str = "") -> dict:
-        """获取单分片上传授权。"""
-        body = {
-            "bucket": bucket,
-            "key": key,
-            "partNumberEnd": 1,
-            "partNumberStart": 1,
-            "uploadId": upload_id,
-            "StorageNode": storage_node,
-        }
-        return self.request("file/s3_upload_object/auth", method="POST", json=body)
-
-    def get_upload_urls(
-            self, bucket: str, key: str, upload_id: str, start_part: int, end_part: int, storage_node: str = ""
-    ) -> dict:
-        """批量获取多分片预签名上传地址。"""
-        body = {
-            "bucket": bucket,
-            "key": key,
-            "partNumberEnd": int(end_part),
-            "partNumberStart": int(start_part),
-            "uploadId": upload_id,
-            "StorageNode": storage_node,
-        }
-        return self.request("file/s3_repare_upload_parts_batch", method="POST", json=body)
-
-    def complete_upload(
-            self, file_id: Union[int, str], upload_id: str, bucket: str, key: str, is_multipart: bool = False,
-            storage_node: str = ""
-    ) -> dict:
-        """通知上传完成。"""
-        body = {
-            "fileId": int(file_id or 0),
-            "uploadId": upload_id,
-            "bucket": bucket,
-            "key": key,
-            "isMultipart": bool(is_multipart),
-            "StorageNode": storage_node,
-        }
-        return self.request("file/upload_complete/v2", method="POST", json=body)
+            if owner:
+                session.close()
 
 
 class P123ClientManager:
     """按需创建 123 原生客户端，提供统一速率限制与代理。"""
 
     _login_rate_limiter = DriveRateLimiter(min_interval=0.8)
+    #: 仅读操作允许在连接异常后重试；写操作超时重发可能造成重复转存并被风控。
+    _RETRYABLE_METHODS = frozenset({
+        "user_info",
+    })
 
     def __init__(
             self,
             token: str = "",
             timeout: int = 30,
+            login_uuid: str = "",
     ):
         self.token = str(token or "").strip().removeprefix("Bearer ").strip()
         self.timeout = max(5, min(int(timeout or 30), 300))
+        self.login_uuid = str(login_uuid or "").strip()
         self._client: Optional[P123Client] = None
+        self._qr_session: Optional[requests.Session] = None
         self._lock = RLock()
         self.rate_limiter = DriveRateLimiter.shared(
             "p123", self.token, min_interval=0.5
@@ -431,6 +230,7 @@ class P123ClientManager:
         return P123Client(
             token=self.token,
             timeout=self.timeout,
+            login_uuid=self.login_uuid,
         )
 
     def _get_client(self) -> P123Client:
@@ -454,16 +254,28 @@ class P123ClientManager:
 
             return self.rate_limiter.call(
                 invoke,
-                retry_exceptions=(requests.Timeout, requests.ConnectionError),
+                retry_exceptions=(
+                    (requests.Timeout, requests.ConnectionError)
+                    if name in self._RETRYABLE_METHODS else ()
+                ),
             )
 
         return wrapped
 
     def create_qrcode_login(self, client_type: str = "") -> Dict[str, Any]:
-        """创建扫码会话。"""
+        """创建扫码会话，二维码与轮询共享同一个 session / loginuuid。"""
+        if not self.login_uuid:
+            self.login_uuid = uuid.uuid4().hex
+        if self._client is not None:
+            self._client.login_uuid = self.login_uuid
+        if self._qr_session is not None:
+            self._qr_session.close()
+        self._qr_session = requests.Session()
         response = self._login_rate_limiter.call(
             P123Client.login_qrcode_generate,
             timeout=self.timeout,
+            session=self._qr_session,
+            login_uuid=self.login_uuid,
             retry_exceptions=(requests.Timeout, requests.ConnectionError),
         )
         check_response(response)
@@ -492,6 +304,8 @@ class P123ClientManager:
             P123Client.login_qrcode_result,
             uni_id,
             timeout=self.timeout,
+            session=self._qr_session,
+            login_uuid=self.login_uuid,
             retry_exceptions=(requests.Timeout, requests.ConnectionError),
         )
         if not isinstance(response, dict):
@@ -503,10 +317,14 @@ class P123ClientManager:
             token = str(data.get("token") or "").strip()
             if not token:
                 raise RuntimeError("请使用 123 云盘 App 扫码登录")
+            if self._qr_session is not None:
+                self._qr_session.close()
+                self._qr_session = None
             return {
                 "status": "success",
                 "message": "登录成功",
                 "token": token,
+                "login_uuid": self.login_uuid,
             }
         if code != 0:
             check_response(response)
@@ -517,10 +335,14 @@ class P123ClientManager:
             3: {"status": "waiting", "message": "正在登录"},
             4: {"status": "expired", "message": "二维码已失效"},
         }
-        return status_map.get(
+        result = status_map.get(
             login_status,
             {"status": "waiting", "message": "等待扫码"},
         )
+        if login_status in (2, 4) and self._qr_session is not None:
+            self._qr_session.close()
+            self._qr_session = None
+        return result
 
     def check_login(self) -> bool:
         if not self.token:
@@ -541,24 +363,77 @@ class P123ClientManager:
                     "error": response.get("message") or "Token 已失效",
                 }
             data = response.get("data") or {}
-            total = safe_int(data.get("SpacePermanent"))
-            used = safe_int(data.get("SpaceUsed"))
+
+            def value(*keys: str) -> Any:
+                return next(
+                    (data[key] for key in keys if data.get(key) is not None),
+                    None,
+                )
+
+            professional_total = safe_int(value(
+                "ProfessionalSpacePermanent", "professionalSpacePermanent"
+            ))
+            professional_used = safe_int(value(
+                "ProfessionalSpaceUsed", "professionalSpaceUsed"
+            ))
+            standard_total = safe_int(value(
+                "StandardSpacePermanent", "standardSpacePermanent"
+            ))
+            standard_used = safe_int(value(
+                "StandardSpaceUsed", "standardSpaceUsed"
+            ))
+            total = safe_int(value("SpacePermanent", "spacePermanent"))
+            used = safe_int(value("SpaceUsed", "spaceUsed"))
+            if professional_total > 0:
+                used, total = professional_used, professional_total
+            elif standard_total > 0:
+                used, total = standard_used, standard_total
+
+            extra_parts = []
+            if professional_total > 0 and standard_total > 0:
+                extra_parts.append(
+                    f"标准空间 {format_size(standard_used)} / "
+                    f"{format_size(standard_total)}"
+                )
+            direct_traffic = value("DirectTraffic", "directTraffic")
+            share_traffic = value("ShareTraffic", "shareTraffic")
+            if direct_traffic is not None:
+                extra_parts.append(
+                    f"直链流量 {format_size(safe_int(direct_traffic))}"
+                )
+            if share_traffic is not None:
+                extra_parts.append(
+                    f"分享流量 {format_size(safe_int(share_traffic))}"
+                )
+            remaining = format_size(max(0, total - used))
+            if extra_parts:
+                remaining = f"{remaining}；" + "；".join(extra_parts)
+
+            vip = bool(value("Vip", "vip") or False)
+            vip_level = safe_int(value("VipLevel", "vipLevel"))
             return {
                 "connected": True,
                 "user": {
                     "name": str(
-                        data.get("Nickname") or data.get("UserName") or "123用户"
+                        value("Nickname", "nickname", "UserName")
+                        or "123用户"
                     ),
-                    "avatar": str(data.get("HeadImage") or data.get("Avatar") or ""),
-                    "membership_supported": False,
-                    "is_vip": False,
+                    "avatar": str(
+                        value("HeadImage", "headImage", "Avatar") or ""
+                    ),
+                    "membership_supported": True,
+                    "is_vip": vip,
                     "is_forever_vip": False,
-                    "vip_expire_date": "",
+                    "vip_level": vip_level,
+                    "vip_label": f"VIP{vip_level}" if vip_level > 0 else "",
+                    "vip_expire_date": str(
+                        value("VipExpire", "vipExpire") or ""
+                    ),
                 },
                 "storage": {
                     "total": format_size(total),
                     "used": format_size(used),
-                    "remaining": format_size(max(0, total - used)),
+                    "remaining": remaining,
                 },
             }
         except Exception as error:
@@ -568,5 +443,9 @@ class P123ClientManager:
         with self._lock:
             client = self._client
             self._client = None
+            qr_session = self._qr_session
+            self._qr_session = None
+        if qr_session is not None:
+            qr_session.close()
         if client is not None:
             client.close()

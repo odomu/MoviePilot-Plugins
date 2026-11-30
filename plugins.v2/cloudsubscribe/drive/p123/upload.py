@@ -29,6 +29,69 @@ class P123UploadService:
                 digest.update(chunk)
         return digest.hexdigest()
 
+    def _init_upload(
+            self, filename: str, size: int, etag: str, parent_id: int
+    ) -> dict:
+        return self.client.request(
+            "file/upload_request", method="POST",
+            json={
+                "driveId": 0,
+                "duplicate": 2,
+                "etag": str(etag or "").lower(),
+                "fileName": str(filename),
+                "parentFileId": int(parent_id or 0),
+                "size": int(size),
+                "type": 0,
+            },
+        )
+
+    def _get_upload_url(
+            self, bucket: str, key: str, upload_id: str, storage_node: str
+    ) -> dict:
+        return self.client.request(
+            "file/s3_upload_object/auth", method="POST",
+            json={
+                "bucket": bucket,
+                "key": key,
+                "partNumberEnd": 1,
+                "partNumberStart": 1,
+                "uploadId": upload_id,
+                "StorageNode": storage_node,
+            },
+        )
+
+    def _get_upload_urls(
+            self, bucket: str, key: str, upload_id: str,
+            start_part: int, end_part: int, storage_node: str,
+    ) -> dict:
+        return self.client.request(
+            "file/s3_repare_upload_parts_batch", method="POST",
+            json={
+                "bucket": bucket,
+                "key": key,
+                "partNumberEnd": int(end_part),
+                "partNumberStart": int(start_part),
+                "uploadId": upload_id,
+                "StorageNode": storage_node,
+            },
+        )
+
+    def _complete_upload(
+            self, file_id: Any, upload_id: str, bucket: str, key: str,
+            is_multipart: bool, storage_node: str,
+    ) -> dict:
+        return self.client.request(
+            "file/upload_complete/v2", method="POST",
+            json={
+                "fileId": int(file_id or 0),
+                "uploadId": upload_id,
+                "bucket": bucket,
+                "key": key,
+                "isMultipart": bool(is_multipart),
+                "StorageNode": storage_node,
+            },
+        )
+
     def try_rapid_upload(
             self, local_path: str, save_path: str, target_name: str,
             algorithm: str, checksum: str, size: int,
@@ -38,7 +101,7 @@ class P123UploadService:
         lookup = self.files.resolve_directory(save_path, create=True)
         if not lookup.checked or lookup.directory_id is None:
             raise RuntimeError(f"123 本地上传目录不可用：{save_path}")
-        response = self.client.init_upload(
+        response = self._init_upload(
             filename=target_name,
             size=int(size),
             etag=checksum.lower(),
@@ -72,7 +135,7 @@ class P123UploadService:
         upload_name = str(target_name or source.name).strip()
         file_size = source.stat().st_size
         try:
-            response = self.client.init_upload(
+            response = self._init_upload(
                 filename=upload_name,
                 size=file_size,
                 etag=self._file_md5(source),
@@ -99,7 +162,7 @@ class P123UploadService:
                     part_number = 1
                     transferred = 0
                     while chunk := file.read(slice_size):
-                        prepared = self.client.get_upload_urls(
+                        prepared = self._get_upload_urls(
                             bucket=bucket,
                             key=key,
                             upload_id=upload_id,
@@ -119,7 +182,7 @@ class P123UploadService:
                             progress_callback(transferred, file_size)
                         part_number += 1
             else:
-                authorized = self.client.get_upload_url(
+                authorized = self._get_upload_url(
                     bucket=bucket,
                     key=key,
                     upload_id=upload_id,
@@ -135,7 +198,7 @@ class P123UploadService:
                 if progress_callback:
                     progress_callback(file_size, file_size)
 
-            completed = self.client.complete_upload(
+            completed = self._complete_upload(
                 file_id=upload_data.get("FileId") or upload_data.get("fileId"),
                 upload_id=upload_id,
                 bucket=bucket,
@@ -175,7 +238,7 @@ class P123UploadService:
             raise RuntimeError(f"123 流水线上传目录不可用：{save_path}")
         upload_name = str(target_name or source.name).strip()
         try:
-            response = self.client.init_upload(
+            response = self._init_upload(
                 filename=upload_name,
                 size=file_size,
                 etag=checksum.lower(),
@@ -212,7 +275,7 @@ class P123UploadService:
                         f"流水线上传分片尚未完整落盘：{transferred}-{end}"
                     )
                 if file_size > slice_size:
-                    prepared = self.client.get_upload_urls(
+                    prepared = self._get_upload_urls(
                         bucket=bucket,
                         key=key,
                         upload_id=upload_id,
@@ -225,7 +288,7 @@ class P123UploadService:
                         (prepared.get("data") or {}).get("presignedUrls", {}).get(str(part_number)) or ""
                     )
                 else:
-                    authorized = self.client.get_upload_url(
+                    authorized = self._get_upload_url(
                         bucket=bucket,
                         key=key,
                         upload_id=upload_id,
@@ -243,7 +306,7 @@ class P123UploadService:
                     progress_callback(transferred, file_size)
                 part_number += 1
 
-            completed = self.client.complete_upload(
+            completed = self._complete_upload(
                 file_id=upload_data.get("FileId") or upload_data.get("fileId"),
                 upload_id=upload_id,
                 bucket=bucket,

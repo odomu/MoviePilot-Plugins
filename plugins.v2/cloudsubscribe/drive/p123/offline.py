@@ -34,6 +34,34 @@ class P123OfflineService:
         self._refresh_ok = False
         self._native_task_ids: Dict[str, str] = {}
 
+    def _list_offline(self) -> dict:
+        return self.client.request(
+            "offline_download/task/list", method="POST",
+            json={
+                "current_page": 1,
+                "page_size": 100,
+                "status_arr": [0, 1, 2, 3, 4],
+            },
+        )
+
+    def _delete_offline(self, task_ids: list[str]) -> dict:
+        return self.client.request(
+            "offline_download/task/delete", method="POST",
+            json={"task_ids": list(task_ids)},
+        )
+
+    def _abort_offline(self, task_ids: list[str], is_abort: bool) -> dict:
+        return self.client.request(
+            "offline_download/task/abort", method="POST",
+            json={"task_ids": list(task_ids), "is_abort": bool(is_abort), "all": False},
+        )
+
+    def _add_offline(self, url: str, upload_dir: int) -> dict:
+        return self.client.request(
+            "offline_download/upload/seed", method="POST",
+            json={"url": str(url).strip(), "upload_dir": int(upload_dir or 0)},
+        )
+
     @staticmethod
     def is_ed2k_url(url: str) -> bool:
         return isinstance(url, str) and url.lstrip().lower().startswith("ed2k://")
@@ -162,7 +190,7 @@ class P123OfflineService:
             if not force and self._updated_at and time.time() - self._updated_at < self.CACHE_TTL:
                 return [dict(task) for task in self._tasks]
         try:
-            response = self.client.list_offline(page=1, page_size=100)
+            response = self._list_offline()
             if not is_success(response):
                 raise RuntimeError(response.get("message") or "读取123离线任务失败")
             self._native_task_ids = {}
@@ -220,7 +248,7 @@ class P123OfflineService:
 
     def restart_offline_task(self, task_id: str) -> bool:
         native_id = self._native_id(task_id)
-        response = self.client.abort_offline([native_id], is_abort=False)
+        response = self._abort_offline([native_id], False)
         if not is_success(response):
             raise RuntimeError(response.get("message") or "重试123离线任务失败")
         with self._lock:
@@ -231,7 +259,7 @@ class P123OfflineService:
             self, task_id: str, delete_source_file: bool = False
     ) -> bool:
         native_id = self._native_id(task_id)
-        response = self.client.delete_offline([native_id])
+        response = self._delete_offline([native_id])
         if not is_success(response):
             raise RuntimeError(response.get("message") or "删除123离线任务失败")
         with self._lock:
@@ -254,7 +282,7 @@ class P123OfflineService:
         if not normalized:
             raise ValueError("请选择需要删除的离线任务")
         native_ids = [self._native_id(value) for value in normalized]
-        response = self.client.delete_offline(native_ids)
+        response = self._delete_offline(native_ids)
         if not is_success(response):
             raise RuntimeError(response.get("message") or "批量删除123离线任务失败")
         removed = {value.upper() for value in normalized}
@@ -289,7 +317,7 @@ class P123OfflineService:
             logger.error(f"添加123离线下载失败：无法获取或创建目标目录 {save_path}")
             return False
         try:
-            response = self.client.add_offline(str(url).strip(), upload_dir=lookup.directory_id)
+            response = self._add_offline(str(url).strip(), int(lookup.directory_id or 0))
             if not is_success(response):
                 logger.error(
                     f"添加123离线下载失败：{response.get('message') or '任务创建失败'}"

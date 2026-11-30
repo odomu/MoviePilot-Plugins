@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, Iterable, List, Mapping
+from threading import RLock
+from typing import Any, ClassVar, Dict, Iterable, List, Mapping, Optional, Set
 from urllib.parse import parse_qs, urlsplit
+
+import requests
 
 from app.log import logger
 
@@ -23,21 +26,75 @@ class P123ShareService:
         self.page_size = files.page_size
         self._share_items: Dict[str, Dict[str, Dict[str, Any]]] = {}
 
-    @staticmethod
-    def extract_share_info(share_url: str) -> Dict[str, Any]:
+    _DEFAULT_SHARE_DOMAINS = (
+        "123pan.com", "123pan.cn", "123684.com", "123685.com",
+        "123865.com", "123912.com", "123592.com",
+    )
+    _domain_cache: ClassVar[Optional[Set[str]]] = None
+    _domain_lock: ClassVar[RLock] = RLock()
+
+    @classmethod
+    def _share_domains(cls) -> Set[str]:
+        if cls._domain_cache is not None:
+            return cls._domain_cache
+        with cls._domain_lock:
+            if cls._domain_cache is not None:
+                return cls._domain_cache
+            domains = set(cls._DEFAULT_SHARE_DOMAINS)
+            try:
+                response = requests.get(
+                    "https://user.123pan.cn/api/dydomain",
+                    headers={
+                        "referer": "https://user.123pan.cn/",
+                        "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                    },
+                    timeout=10,
+                )
+                response.raise_for_status()
+                data = response.json().get("data") or {}
+                domains.update(
+                    str(value).strip().lower().removeprefix("www.")
+                    for value in (data.get("shareDomains") or [])
+                    if str(value).strip()
+                )
+            except Exception as error:
+                logger.debug(f"读取123分享域名失败：{error}")
+            cls._domain_cache = domains
+            return domains
+
+    def extract_share_info(self, share_url: str) -> Dict[str, Any]:
         value = str(share_url or "").strip()
         if not value:
             return {}
-        match = re.search(
-            r"(?:https?://(?:[^/]*\.)?"
-            r"(?:123pan\.(?:com|cn)|123684\.com|123685\.com|123865\.com|"
-            r"123912\.com|123592\.com)/(?:s|123pan)/"
-            r"|123://share/)([\w-]+)",
-            value,
-            re.I,
-        )
-        if not match:
-            return {}
+        share_key = ""
+        direct = re.search(r"123://share/([\w-]+)", value, re.I)
+        if direct:
+            share_key = direct.group(1)
+        else:
+            try:
+                parsed = urlsplit(value)
+                host = str(parsed.hostname or "").lower().removeprefix("www.")
+                path_match = re.search(r"/(?:s|123pan)/([\w-]+)", parsed.path)
+                domains = self._share_domains()
+                if path_match and (
+                        host in domains
+                        or any(host.endswith(f".{domain}") for domain in domains)
+                ):
+                    share_key = path_match.group(1)
+            except ValueError:
+                pass
+        if not share_key:
+            match = re.search(
+                r"(?:https?://(?:[^/]*\.)?"
+                r"(?:123pan\.(?:com|cn)|123684\.com|123685\.com|123865\.com|"
+                r"123912\.com|123592\.com)/(?:s|123pan)/"
+                r"|123://share/)([\w-]+)",
+                value,
+                re.I,
+            )
+            if not match:
+                return {}
+            share_key = match.group(1)
         password = ""
         try:
             query = parse_qs(urlsplit(value).query)
@@ -50,15 +107,57 @@ class P123ShareService:
             )
             password = code_match.group(1) if code_match else ""
         return {
-            "share_code": match.group(1),
+            "share_code": share_key,
             "receive_code": password,
-            "share_key": match.group(1),
+            "share_key": share_key,
             "share_pwd": password,
         }
 
     @staticmethod
     def _cache_key(info: Mapping[str, Any]) -> str:
         return f"{info.get('share_key', '')}|{info.get('share_pwd', '')}"
+
+    def _list_share(
+            self, share_key: str, share_pwd: str, parent_id: int, page: int
+    ) -> dict:
+        return self.client.request(
+            "share/get", method="GET",
+            params={
+                "limit": 100,
+                "next": 0,
+                "orderBy": "file_name",
+                "orderDirection": "asc",
+                "Page": int(page),
+                "parentFileId": int(parent_id or 0),
+                "ShareKey": str(share_key),
+                "SharePwd": str(share_pwd or ""),
+            },
+        )
+
+    def _transfer_share(
+            self, share_key: str, share_pwd: str, file_list: List[dict],
+            parent_id: int,
+    ) -> dict:
+        normalized = [{
+            "drive_id": 0,
+            "file_id": item.get("file_id") or item.get("id"),
+            "file_name": item.get("file_name") or item.get("name"),
+            "etag": item.get("etag") or item.get("md5") or "",
+            "size": int(item.get("size") or 0),
+            "type": int(item.get("type") or 0),
+            "parent_file_id": int(parent_id or 0),
+            "s3_key_flag": item.get("s3_key_flag") or "",
+        } for item in file_list]
+        return self.client.request(
+            "file/copy/async", method="POST",
+            json={
+                "share_key": str(share_key),
+                "share_pwd": str(share_pwd or ""),
+                "current_level": 1,
+                "event": "transfer",
+                "file_list": normalized,
+            },
+        )
 
     def _iterate_share_directory(
             self, share_key: str, share_pwd: str, parent_id: int = 0
@@ -67,13 +166,7 @@ class P123ShareService:
         page = 1
         items = []
         while True:
-            resp = self.client.list_share(
-                share_key=share_key,
-                share_pwd=share_pwd,
-                parent_id=parent_id,
-                page=page,
-                limit=100,
-            )
+            resp = self._list_share(share_key, share_pwd, parent_id, page)
             data = resp.get("data") or {}
             info_list = data.get("InfoList") or data.get("infoList") or []
             if not info_list:
@@ -236,11 +329,9 @@ class P123ShareService:
                 "type": raw.get("Type", 0),
                 "s3_key_flag": normalized.get("s3keyflag") or raw.get("S3KeyFlag") or "",
             })
-        response = self.client.transfer_share(
-            share_key=info["share_key"],
-            share_pwd=info["share_pwd"],
-            file_list=file_list,
-            parent_id=lookup.directory_id,
+        response = self._transfer_share(
+            info["share_key"], info["share_pwd"], file_list,
+            lookup.directory_id,
         )
         return is_success(response)
 

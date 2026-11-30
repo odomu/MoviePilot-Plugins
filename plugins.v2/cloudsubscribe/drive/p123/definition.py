@@ -17,7 +17,7 @@ class P123DriverDefinition(DriverDefinition):
     icon = "mdi-cloud-outline"
     order = 20
     qrcode_service_type = P123ClientManager
-    qrcode_credentials = {"token": "p123_token"}
+    qrcode_credentials = {"token": "p123_token", "login_uuid": "p123_login_uuid"}
     qrcode_required_credentials = ("token",)
     qrcode_hint = "请使用 123 云盘 App 扫描二维码"
 
@@ -92,6 +92,11 @@ class P123DriverDefinition(DriverDefinition):
         return P123ClientManager(
             token=token,
             timeout=float(config.get("_p123_request_timeout") or config.get("p123_request_timeout") or 30),
+            login_uuid=str(
+                config.get("_p123_login_uuid")
+                or config.get("p123_login_uuid")
+                or ""
+            ),
         )
 
     @classmethod

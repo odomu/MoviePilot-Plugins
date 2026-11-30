@@ -37,10 +37,7 @@ def cloud_file(item: Any) -> Optional[CloudFile]:
         normalized.get("size") or raw.get("Size") or raw.get("size")
     )
     s3_key_flag = str(
-        normalized.get("s3keyflag")
-        or raw.get("S3KeyFlag")
-        or raw.get("s3KeyFlag")
-        or ""
+        normalized.get("s3keyflag") or raw.get("S3KeyFlag") or ""
     ).strip()
     playback_values = {}
     if not is_directory:
@@ -86,25 +83,43 @@ class P123FileService(CloudDriveFileServiceBase):
             preserve_partial=preserve_partial,
         )
 
+    def _download_info(self, payload: Mapping[str, Any]) -> dict:
+        body = {
+            "driveId": 0,
+            "etag": str(payload.get("etag") or "").strip(),
+            "fileId": int(payload.get("file_id") or 0),
+            "fileName": str(payload.get("file_name") or ""),
+            "s3keyFlag": str(payload.get("s3_key_flag") or "").strip(),
+            "size": int(payload.get("size") or 0),
+            "type": int(payload.get("type") or 0),
+        }
+        return self.client.request(
+            "file/download_info", method="POST", json=body,
+            headers={"platform": "android"},
+        )
+
     def resolve_download_link(self, file_item: CloudFile) -> tuple[str, dict]:
-        raw = file_item.native if isinstance(file_item.native, Mapping) else {}
         values = file_item.playback_values or {}
         payload = {
-            "etag": str(
-                raw.get("Etag") or raw.get("etag")
-                or values.get("md5") or file_item.md5 or ""
-            ).strip(),
+            "etag": str(values.get("md5") or file_item.md5 or "").strip(),
             "file_id": file_item.id,
             "file_name": file_item.name,
-            "s3_key_flag": str(
-                raw.get("S3KeyFlag") or raw.get("s3KeyFlag")
-                or values.get("s3_key_flag") or ""
-            ).strip(),
-            "size": int(file_item.size or raw.get("Size") or raw.get("size") or 0),
+            "s3_key_flag": str(values.get("s3_key_flag") or "").strip(),
+            "size": int(file_item.size or safe_int(values.get("size")) or 0),
         }
-        if not payload["etag"] or not payload["s3_key_flag"]:
-            raise RuntimeError(f"123 文件元数据不完整，无法获取下载地址：{file_item.name}")
-        response = self.client.get_download_info(payload)
+        self._complete_download_payload(file_item, payload)
+        missing = [
+            name for name, value in (
+                ("etag", payload["etag"]),
+                ("S3KeyFlag", payload["s3_key_flag"]),
+            ) if not value
+        ]
+        if missing:
+            raise RuntimeError(
+                f"123 文件元数据不完整（缺少 {'/'.join(missing)}），"
+                f"无法获取下载地址：{file_item.name}"
+            )
+        response = self._download_info(payload)
         check_response(response)
         data = response.get("data") or {}
         download_url = str(
@@ -113,6 +128,81 @@ class P123FileService(CloudDriveFileServiceBase):
         if not download_url:
             raise RuntimeError(f"123 未返回下载地址：{file_item.name}")
         return download_url, {"Referer": "https://yun.123pan.com/"}
+
+    def _complete_download_payload(
+            self, file_item: CloudFile, payload: dict
+    ) -> None:
+        """用文件详情补齐直链元数据。
+
+        123 的列表接口与转存完成后可能暂时缺少 ``S3KeyFlag``，直接取直链必然
+        失败；这里按文件 ID 查询一次详情再重试，避免把失败请求计入风控。
+        """
+        if payload["etag"] and payload["s3_key_flag"]:
+            return
+        info = self._file_info(str(file_item.id or ""))
+        if info:
+            payload["etag"] = payload["etag"] or str(info.get("Etag") or "").strip()
+            payload["s3_key_flag"] = payload["s3_key_flag"] or str(
+                info.get("S3KeyFlag") or ""
+            ).strip()
+            payload["size"] = payload["size"] or safe_int(info.get("Size"))
+            payload["file_name"] = payload["file_name"] or str(
+                info.get("FileName") or ""
+            ).strip()
+        if not payload["s3_key_flag"] and payload["etag"] and payload["size"]:
+            payload["s3_key_flag"] = self._reuse_s3_key_flag(
+                payload["etag"], payload["size"]
+            )
+
+    def _reuse_s3_key_flag(self, etag: str, size: int) -> str:
+        """用 MD5 + 大小探测已存在的 123 存储对象，取回其 S3KeyFlag。
+
+        与直链接口的秒传探测一致：命中时能拿到上传者存储名，未命中不产生文件。
+        """
+        try:
+            response = self.client.request(
+                "file/upload_request", method="POST",
+                json={
+                    "driveId": 0,
+                    "duplicate": 2,
+                    "etag": str(etag or "").lower(),
+                    "fileName": ".tempfile",
+                    "parentFileId": 0,
+                    "size": int(size),
+                    "type": 0,
+                },
+            )
+            if not is_success(response):
+                return ""
+            data = response.get("data") or {}
+            if not data.get("Reuse"):
+                return ""
+            info = data.get("Info") or {}
+            return str(info.get("S3KeyFlag") or "").strip() if isinstance(
+                info, Mapping
+            ) else ""
+        except Exception as error:
+            logger.debug(f"123 秒传探测 S3KeyFlag 失败：{etag}，{error}")
+            return ""
+
+    def _file_info(self, file_id: str) -> Mapping[str, Any]:
+        """按文件 ID 读取详情（``POST /api/file/info``，返回 Etag / S3KeyFlag）。"""
+        if not str(file_id or "").isdigit():
+            return {}
+        try:
+            response = self.client.request(
+                "file/info", method="POST",
+                json={"fileIdList": [{"FileId": int(file_id)}]},
+            )
+            if not is_success(response):
+                return {}
+            items = (response.get("data") or {}).get("infoList") or []
+            for item in items:
+                if isinstance(item, Mapping):
+                    return item
+        except Exception as error:
+            logger.debug(f"123 文件详情查询失败：{file_id}，{error}")
+        return {}
 
     def _list(self, directory_id: str) -> List[CloudFile]:
         directory_id = str(directory_id or "0")
@@ -123,13 +213,23 @@ class P123FileService(CloudDriveFileServiceBase):
         page = 1
         next_val = 0
         while True:
-            response = self.client.list_files(
-                parent_id=directory_id,
-                page=page,
-                limit=self.page_size,
-                order_by="file_id",
-                order_direction="desc",
-                next_val=next_val,
+            response = self.client.request(
+                "file/list/new", method="GET",
+                params={
+                    "driveId": 0,
+                    "limit": self.page_size,
+                    "next": int(next_val) if str(next_val).isdigit() else 0,
+                    "orderBy": "file_id",
+                    "orderDirection": "desc",
+                    "parentFileId": int(directory_id) if directory_id.isdigit() else 0,
+                    "trashed": "false",
+                    "SearchData": "",
+                    "Page": page,
+                    "OnlyLookAbnormalFile": "0",
+                    "event": "homeListFile",
+                    "operateType": "4",
+                    "inDirectSpace": "false",
+                },
             )
             check_response(response)
             data = response.get("data") or {}
@@ -149,15 +249,60 @@ class P123FileService(CloudDriveFileServiceBase):
         return result
 
     def _create_folder(self, name: str, parent_id: str) -> Optional[CloudFile]:
-        response = self.client.create_folder(name, parent_id=parent_id)
+        response = self.client.request(
+            "file/upload_request", method="POST",
+            json={
+                "driveId": 0,
+                "etag": "",
+                "fileName": str(name).strip(),
+                "parentFileId": int(parent_id or 0),
+                "size": 0,
+                "type": 1,
+                "duplicate": 1,
+                "NotReuse": True,
+                "event": "newCreateFolder",
+                "operateType": 1,
+            },
+        )
         if not is_success(response):
             return None
         self._invalidate_directory_cache()
         data = response.get("data") or {}
         return cloud_file(data.get("Info") or data.get("info") or data)
 
+    def _move(self, file_ids: list, parent_id: str) -> dict:
+        ids = [int(fid) for fid in file_ids if str(fid).isdigit()]
+        return self.client.request(
+            "file/mod_pid", method="POST",
+            json={
+                "fileIdList": [{"FileId": fid} for fid in ids],
+                "parentFileId": int(parent_id or 0),
+            },
+        )
+
+    def _rename(self, file_id: str, new_name: str) -> dict:
+        return self.client.request(
+            "file/rename", method="POST",
+            json={
+                "driveId": 0,
+                "fileId": int(file_id),
+                "fileName": str(new_name),
+            },
+        )
+
+    def _trash(self, file_ids: list) -> dict:
+        ids = [int(fid) for fid in file_ids if str(fid).isdigit()]
+        return self.client.request(
+            "file/trash", method="POST",
+            json={
+                "driveId": 0,
+                "operation": True,
+                "fileTrashInfoList": [{"FileId": fid} for fid in ids],
+            },
+        )
+
     def rename_file(self, path: str, item: CloudFile, target_name: str) -> bool:
-        response = self.client.rename(item.id, target_name)
+        response = self._rename(item.id, target_name)
         success = is_success(response)
         if success:
             self._invalidate_directory_cache()
@@ -171,7 +316,7 @@ class P123FileService(CloudDriveFileServiceBase):
         lookup = self.resolve_directory(save_path, create=True)
         if not lookup.checked or lookup.directory_id is None:
             return None
-        response = self.client.move(item.id, parent_id=lookup.directory_id)
+        response = self._move([item.id], lookup.directory_id)
         if not is_success(response):
             return None
         self._invalidate_directory_cache()
@@ -184,7 +329,7 @@ class P123FileService(CloudDriveFileServiceBase):
         return self.find_file(save_path, target_name or item.name)
 
     def delete_file(self, file_id: str) -> bool:
-        response = self.client.trash(file_id)
+        response = self._trash([file_id])
         success = is_success(response)
         if success:
             self._invalidate_directory_cache()
@@ -198,7 +343,7 @@ class P123FileService(CloudDriveFileServiceBase):
             item = value.get("item")
             target_name = str(value.get("target_name") or "")
             if item and target_name:
-                resp = self.client.rename(item.id, target_name)
+                resp = self._rename(item.id, target_name)
                 if is_success(resp):
                     renamed[str(key)] = replace(item, name=target_name)
         if renamed:
@@ -218,9 +363,9 @@ class P123FileService(CloudDriveFileServiceBase):
         moved = {}
         for offset in range(0, len(entries), 100):
             batch = entries[offset:offset + 100]
-            response = self.client.move(
+            response = self._move(
                 [item.id for _, item in batch],
-                parent_id=lookup.directory_id,
+                lookup.directory_id,
             )
             if is_success(response):
                 moved.update({str(key): item for key, item in batch})
@@ -238,7 +383,7 @@ class P123FileService(CloudDriveFileServiceBase):
         deleted = set()
         for offset in range(0, len(file_ids), 100):
             batch = file_ids[offset:offset + 100]
-            response = self.client.trash(batch)
+            response = self._trash(batch)
             if is_success(response):
                 deleted.update(batch)
         if deleted:
