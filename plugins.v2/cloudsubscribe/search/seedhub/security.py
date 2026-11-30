@@ -1,9 +1,9 @@
-"""SeedHub 反盾协议：直连优先，命中 Cloudflare 盾时用平台浏览器仿真。
+"""SeedHub 反盾协议：直连优先，命中 Cloudflare 盾时外部求解/平台浏览器兜底。
 
 SeedHub 会对频繁请求返回 Cloudflare 质询；本模块负责：
 
 * 维护浏览器仿真得到的 User-Agent / Cookie，并在后续直连中复用；
-* 识别质询响应并按需调起平台浏览器快照（含失效后的冷却）；
+* 识别质询响应后优先调用外部求解服务，未配置或失败时回退平台浏览器快照；
 * 统一的文本获取入口：重试、盾回退与错误归类。
 """
 
@@ -12,7 +12,12 @@ import time
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
-from ...utils.cloudflare import browser_proxy, is_cloudflare_challenge, playwright_snapshot
+from ...utils.cloudflare import (
+    browser_proxy,
+    is_cloudflare_challenge,
+    playwright_snapshot,
+    solve_via_external_solver,
+)
 from ...utils.http_client import RequestGate, gated_request, requests
 
 
@@ -144,9 +149,21 @@ class SeedHubSecurity:
                 except requests.exceptions.RequestException:
                     pass
 
-            result = playwright_snapshot(
-                url, self._browser_proxy, max(30, self._request_timeout), self._gate
+            result = solve_via_external_solver(
+                url, proxy=self._browser_proxy,
+                timeout=max(30, self._request_timeout),
             )
+            if isinstance(result, dict):
+                result = {
+                    "text": str(result.get("html") or ""),
+                    "cookies": result.get("cookies") or [],
+                    "user_agent": str(result.get("user_agent") or ""),
+                }
+            if not isinstance(result, dict):
+                result = playwright_snapshot(
+                    url, self._browser_proxy,
+                    max(30, self._request_timeout), self._gate,
+                )
             if not isinstance(result, dict):
                 return ""
             text = str(result.get("text") or "")
