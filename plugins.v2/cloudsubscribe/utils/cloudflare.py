@@ -65,12 +65,15 @@ def platform_setting(name: str, default: Any = None) -> Any:
 IDLE_RELEASE_SECONDS = 120.0
 #: 空闲看门狗最长轮询间隔（秒）。
 _WATCHDOG_MAX_INTERVAL_SECONDS = 5.0
-#: 质询页正文特征。
+#: 质询页正文特征（命中即判定，不依赖状态码）。
 _CHALLENGE_MARKERS = (
     "cf-chl-", "challenges.cloudflare.com", "cf-browser-verification",
-    "cdn-cgi/challenge-platform", "enable javascript and cookies",
+    "enable javascript and cookies",
     "<title>just a moment", "verify you are human", "checking your browser",
 )
+#: Cloudflare JS Detections 会向所有页面注入该脚本，单独命中不足以判定质询；
+#: 仅在 403/503 拦截响应下作为质询证据。
+_CHALLENGE_WEAK_MARKERS = ("cdn-cgi/challenge-platform",)
 #: 403/503 + server: cloudflare 时的拦截页特征。
 _BLOCK_MARKERS = (
     "cloudflare", "attention required", "error 1020", "ray id:", "access denied",
@@ -176,6 +179,11 @@ def is_cloudflare_challenge(
                 return True
         except Exception:
             pass
+    if (
+            status_code in {403, 503}
+            and any(marker in lowered for marker in _CHALLENGE_WEAK_MARKERS)
+    ):
+        return True
     return (
             status_code in {403, 503}
             and headers.get("server") == "cloudflare"
