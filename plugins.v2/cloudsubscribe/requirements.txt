@@ -1,4 +1,5 @@
-p115client>=0.0.9.6.5.1
+p115client>=0.0.9.6.5.1,<0.0.9.7
+python-concurrenttools>=0.1.8,<0.1.9
 torf>=4.3.1
 curl_cffi>=0.15.0
 numpy>=2.0.0
