@@ -360,12 +360,15 @@ class ServerActionProtocol:
             base_url: str = "https://re0.me",
             refresh_action: bool = False,
             retry_token: bool = True,
-            on_page: Optional[Callable[[Any], None]] = None,
+            on_page: Optional[Callable[[Any], bool]] = None,
     ) -> ServerActionResponse:
         """预检首页、发现并提交签到 Action。"""
         page_response = self.preflight(request, "/", require_token=False)
-        if on_page:
-            on_page(page_response)
+        if on_page and on_page(page_response) is True:
+            return ServerActionResponse(
+                status_code=200, body=b"", text="",
+                payload={"data": {"already_checked_in": True}},
+            )
         action_id = self._cached_action(
             "checkin",
             lambda: self.discover(

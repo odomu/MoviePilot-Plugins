@@ -12,6 +12,7 @@ from typing import Any, Callable, Dict, Optional
 
 from app.log import logger
 
+from ..checkin import checkin_status
 from ....utils.http_client import (
     RequestGate,
     gated_request,
@@ -274,6 +275,7 @@ class HDHiveOpenAPIClient:
             "avatar": str(data.get("avatar_url") or data.get("avatar") or ""),
             "points": points,
             "signin_days": signin_days,
+            "checked_in_today": data.get("checked_in_today"),
         }
 
     @staticmethod
@@ -292,6 +294,13 @@ class HDHiveOpenAPIClient:
         """通过 HDHive OpenAPI 完成每日签到，并返回统一签到结果。"""
         is_gambler = str(mode or "normal").strip().lower() == "gambler"
         before = self.get_account_info()
+        if before.get("checked_in_today") is True:
+            return {
+                "success": True, "already_checked_in": True, "checked_in": False,
+                "status": "今日已签到", "message": "今日已签到", "mode": mode,
+                "points_before": before["points"], "points_after": before["points"],
+                "points_change": 0, "signin_points": 0, "signin_days": before.get("signin_days"),
+            }
         try:
             payload = self._request(
                 "POST",
@@ -310,29 +319,17 @@ class HDHiveOpenAPIClient:
             raise
 
         data = payload.get("data") if isinstance(payload, dict) else None
-        if (
-                not isinstance(data, dict)
-                or "checked_in" not in data
-                or "points" not in data
-        ):
-            raise HDHiveOpenAPIError(
-                "OPENAPI_SCHEMA_CHANGED",
-                "HDHive OpenAPI 签到接口返回格式异常",
-            )
-        status_code = payload.get("code") if isinstance(payload, dict) else 0
+        data = data if isinstance(data, dict) else {}
+        payload = payload if isinstance(payload, dict) else {}
         try:
-            status_code = int(status_code or 200)
+            status_code = int(payload.get("code") or 200)
         except (TypeError, ValueError):
-            status_code = 200
-        message = str(
-            data.get("message")
-            or payload.get("message")
-            or "签到成功"
-        )
-        checked_in = bool(data.get("checked_in"))
-        response_success = payload.get("success") is not False
-        already_checked_in = bool(response_success and not checked_in)
-        success = bool(status_code < 400 and response_success)
+            status_code = 0
+        message = str(data.get("message") or payload.get("message") or "")
+        status = checkin_status(payload, data, status_code, message, payload.get("code"))
+        checked_in = status == "签到成功"
+        already_checked_in = status == "今日已签到"
+        success = checked_in or already_checked_in
         after = (
             before
             if already_checked_in or not success
@@ -348,14 +345,10 @@ class HDHiveOpenAPIClient:
                 signin_points = 0
         return {
             "success": success,
-            "checked_in": checked_in and not already_checked_in,
+            "checked_in": checked_in,
             "already_checked_in": already_checked_in,
-            "status": (
-                "今日已签到"
-                if already_checked_in
-                else "签到成功" if success else "签到失败"
-            ),
-            "message": message,
+            "status": status,
+            "message": message if success and message else status,
             "mode": "gambler" if is_gambler else "normal",
             "signin_points": signin_points,
             "points_change": points_after - points_before,

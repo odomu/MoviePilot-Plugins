@@ -12,6 +12,7 @@ from urllib.parse import urljoin, urlsplit
 
 from app.log import logger
 
+from ..checkin import checkin_status
 from .action import ServerActionProtocol, ServerActionResponse
 from .captcha import HDHiveCaptchaError, HDHiveCaptchaSolver
 from .parser import page_account_snapshot, response_body, response_text
@@ -966,18 +967,16 @@ class HDHiveClient:
         is_gambler = str(mode or "normal").strip().lower() == "gambler"
         with self.related_requests(5):
             page_snapshot: Dict[str, Any] = {}
-            response = None
-            try:
-                response = self._server_actions.checkin(
-                    self._authenticated_request,
-                    bool(is_gambler),
-                    base_url=self.BASE_URL,
-                    on_page=lambda page: page_snapshot.update(
-                        page_account_snapshot(response_text(page))
-                    ),
-                )
-            except HDHiveWebError:
-                raise
+            def read_today(page):
+                page_snapshot.update(page_account_snapshot(response_text(page)))
+                return page_snapshot.get("checked_in_today") is True
+
+            response = self._server_actions.checkin(
+                self._authenticated_request,
+                bool(is_gambler),
+                base_url=self.BASE_URL,
+                on_page=read_today,
+            )
             status_code = response.status_code
             message = response.message
             error_code = response.code
@@ -995,40 +994,18 @@ class HDHiveClient:
                     after["signin_days"] = source["signin_days_total"]
                 if "signin_days" in source and "signin_days" not in after:
                     after["signin_days"] = source["signin_days"]
-            already_checked_in = bool(
-                data.get("already_checked_in")
-                or data.get("checked_in") is False
-                or any(marker in message for marker in (
-                    "已经签到", "今日已签到", "签到过", "明天再来",
-                ))
-                or error_code in {
-                    "ALREADY_CHECKED_IN", "CHECKIN_ALREADY_COMPLETED",
-                }
-            )
-            checked_in_value = data.get("checked_in")
-            success = bool(
-                already_checked_in
-                or (
-                        status_code < 400
-                        and payload.get("success") is not False
-                )
-            )
+            status = checkin_status(payload, data, status_code, message, error_code)
+            already_checked_in = status == "今日已签到"
+            success = already_checked_in or status == "签到成功"
         points_before = int(before.get("points") or 0)
         points_after = int(after.get("points") or 0)
         points_change = points_after - points_before
         return {
             "success": success,
-            "checked_in": bool(checked_in_value) and not already_checked_in,
+            "checked_in": status == "签到成功",
             "already_checked_in": already_checked_in,
-            "status": (
-                "今日已签到" if already_checked_in
-                else "签到成功" if success else "签到失败"
-            ),
-            "message": message or (
-                "今日已签到" if already_checked_in
-                else "签到成功" if success
-                else f"签到失败（HTTP {status_code}）"
-            ),
+            "status": status,
+            "message": message if success and message else status,
             "mode": "gambler" if is_gambler else "normal",
             "signin_points": 0 if already_checked_in else points_change,
             "points_change": points_change,

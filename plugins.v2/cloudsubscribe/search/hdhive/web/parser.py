@@ -114,6 +114,7 @@ def page_account_snapshot(page_text: str) -> Dict[str, Any]:
                 ("points", "points"),
                 ("signin_days_total", "signin_days"),
                 ("signin_days", "signin_days"),
+                ("checked_in_today", "checked_in_today"),
         ):
             if source in value:
                 snapshot[target] = value[source]
