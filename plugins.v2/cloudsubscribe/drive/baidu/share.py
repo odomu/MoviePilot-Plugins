@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from app.log import logger
 
 from .files import wait_task
+from .offline import BaiduOfflineService
 from ..common import safe_int, should_skip_season_dir
 from ...core.cloud import ShareLinkStatus
 from ...utils.cache import create_platform_ttl_cache
@@ -284,6 +285,9 @@ class BaiduShareService:
 
     def check_share_status(self, share_url: str) -> ShareLinkStatus:
         status = ShareLinkStatus()
+        if BaiduOfflineService.is_offline_url(share_url):
+            status.is_valid = True
+            return status
         try:
             rows = self._directory(share_url)
             status.is_valid = True
