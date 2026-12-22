@@ -12,6 +12,7 @@ from plugin_env import (
     ensure_package,
     install_app_mocks,
     set_media_type,
+    load_module,
 )
 
 _SYNC_COMPONENTS = (
@@ -34,6 +35,7 @@ install_app_mocks(
     *[f"cloudsubscribe.handlers.sync.{name}" for name in _SYNC_COMPONENTS],
 )
 MediaType = set_media_type(movie="movie", tv="tv")
+load_module("cloudsubscribe.utils.episodes", "plugins.v2/cloudsubscribe/utils/episodes.py")
 
 _step_share_expiry = ensure_package("cloudsubscribe.utils.share_expiry")
 _step_share_expiry.is_share_expired = lambda url: False

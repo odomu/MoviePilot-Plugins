@@ -82,6 +82,7 @@ drive_common.extract_list = extract_list
 drive_common.CloudDriveFileServiceBase = object
 
 # 加载真实 cloud.py / definitions.py
+load_module("cloudsubscribe.core.delegation", "plugins.v2/cloudsubscribe/core/delegation.py")
 load_module("cloudsubscribe.core.cloud", "plugins.v2/cloudsubscribe/core/cloud.py")
 load_module("cloudsubscribe.core.definitions", "plugins.v2/cloudsubscribe/core/definitions.py")
 

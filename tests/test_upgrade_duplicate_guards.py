@@ -65,6 +65,7 @@ ensure_package_attrs("cloudsubscribe.utils", FileMatcher=MagicMock(), MediaFileP
 register_package("cloudsubscribe.handlers")
 register_package("cloudsubscribe.handlers.sync")
 
+load_module("cloudsubscribe.utils.episodes", "plugins.v2/cloudsubscribe/utils/episodes.py")
 _sync_utils = load_module(
     "cloudsubscribe.handlers.sync.utils",
     "plugins.v2/cloudsubscribe/handlers/sync/utils.py",
