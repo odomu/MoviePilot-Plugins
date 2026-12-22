@@ -87,7 +87,15 @@ class MovieSyncProcessor(OwnerDelegator):
             # 洗版电影需要先建立现有版本基线，否则同名文件只能被当作普通订阅完成。
             existing_movie = None
             if is_best_version:
-                media_server_has_size = False
+                def consider(score, size):
+                    nonlocal movie_history_score, movie_history_size
+                    if score == movie_history_score and movie_history_size:
+                        if not size or (size >= movie_history_size if self._upgrade_mode == "smallest"
+                                        else size <= movie_history_size):
+                            return
+                    if score >= movie_history_score:
+                        movie_history_score, movie_history_size = score, size
+
                 manual_movie = (
                         (getattr(subscribe, "_manual_media_baseline", {}) or {}).get("movie")
                         or {}
@@ -98,9 +106,7 @@ class MovieSyncProcessor(OwnerDelegator):
                     manual_score = self._get_mp_rule_score(
                         manual_name, manual_size, subscribe, 0, mediainfo
                     )
-                    movie_history_score = max(movie_history_score, manual_score)
-                    if manual_size:
-                        movie_history_size = manual_size
+                    consider(manual_score, manual_size)
                     logger.info(
                         f"电影 {subscribe.name} 洗版基线采用所选媒体库内容："
                         f"{manual_name}，评分 {manual_score}，{format_size(manual_size)}"
@@ -145,10 +151,7 @@ class MovieSyncProcessor(OwnerDelegator):
                             rec_score = self._get_mp_rule_score(
                                 src_name, rec_size, subscribe, 0, mediainfo
                             )
-                            if rec_score > movie_history_score:
-                                movie_history_score = rec_score
-                            if rec_size and not movie_history_size:
-                                movie_history_size = rec_size
+                            consider(rec_score, rec_size)
                 except Exception as oper_err:
                     logger.debug(f"读取电影整理历史基线异常：{oper_err}")
 
@@ -160,14 +163,10 @@ class MovieSyncProcessor(OwnerDelegator):
                     rule_title = str(
                         media_item.get("rule_title") or media_file.name
                     ).strip()
-                    media_server_has_size = media_server_has_size or media_size > 0
                     media_server_score = self._get_mp_rule_score(
                         rule_title, media_size, subscribe, 0, mediainfo
                     )
-                    if media_size:
-                        movie_history_size = media_size
-                    if media_server_score > movie_history_score:
-                        movie_history_score = media_server_score
+                    consider(media_server_score, media_size)
                     if media_size or media_server_score > 0:
                         logger.info(
                             f"电影 {subscribe.name} 洗版基线采用媒体服务器内容："
@@ -193,23 +192,11 @@ class MovieSyncProcessor(OwnerDelegator):
                                 f"电影 {subscribe.name} 真实网盘文件已存在，"
                                 "但 STRM 修复尚未完成"
                             )
-                    if not media_server_has_size:
-                        file_name, target_file = existing_name, existing_file
-                        existing_size = int(getattr(target_file, "size", 0) or 0)
-                        existing_score = self._get_mp_rule_score(
-                            file_name, existing_size, subscribe, 0, mediainfo
-                        )
-                        if existing_score > movie_history_score:
-                            movie_history_score = existing_score
-                        if existing_size > 0:
-                            movie_history_size = existing_size
-                        if movie_history_score < 0:
-                            movie_history_score = max(0, existing_score)
-                        logger.info(
-                            f"电影 {subscribe.name} 媒体服务器未提供有效大小，"
-                            f"网盘回退基线：{movie_history_score} "
-                            f"（{file_name}，{format_size(existing_size)}）"
-                        )
+                    existing_size = int(getattr(existing_file, "size", 0) or 0)
+                    existing_score = self._get_mp_rule_score(
+                        existing_name, existing_size, subscribe, 0, mediainfo
+                    )
+                    consider(existing_score, existing_size)
                     logger.info(
                         f"电影 {subscribe.name} 洗版中，"
                         f"现有平台优先级 {movie_history_score}"

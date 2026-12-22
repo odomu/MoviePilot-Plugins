@@ -250,6 +250,16 @@ class MovieUpgradeBaselineTest(unittest.TestCase):
             transferred_count=0,
         )
 
+    def test_version_size_tracks_highest_score_in_either_order(self):
+        short = {"path": "电影.strm", "size": 10}
+        full = {"path": "电影.DV.REMUX.strm", "size": 91}
+        for versions in ([short, full], [full, short]):
+            owner = FakeOwner(versions, candidate_score=95)
+            owner._get_mp_rule_score = lambda name, *args: 100 if "DV" in name else 92
+            self._run(owner)
+            self.assertEqual(owner.upgrade_checks[0][:3], (100, 95, 91))
+            self.assertFalse(owner.transfers)
+
     def test_media_server_baseline_survives_missing_cloud_file(self):
         """网盘无实体文件时不得丢弃媒体服务器基线，低分候选应直接跳过。"""
         owner = FakeOwner(media_items=[_media_item()], candidate_score=90)

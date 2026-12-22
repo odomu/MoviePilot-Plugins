@@ -236,15 +236,31 @@ class MediaServerResolver:
             if service.instance.is_inactive():
                 continue
             try:
-                exists_media = chain.media_exists(mediainfo=mediainfo, server=server_name)
-                if not exists_media or not exists_media.itemid:
-                    continue
-                media = MediaServerResolver._platform_item_media(
-                    MediaServerChain(), server_name,
-                    str(exists_media.itemid)
-                )
-                if media.get("path") and media not in result:
-                    result.append(media)
+                # 主仓 media_exists 仅返回首个 item_id，洗版需要比较全部版本。
+                get_movies = getattr(service.instance, "get_movies", None)
+                ids = []
+                if callable(get_movies) and hasattr(mediainfo, "media_source"):
+                    movies = get_movies(
+                        title=mediainfo.title, year=mediainfo.year,
+                        media_source=mediainfo.media_source, media_id=mediainfo.media_id,
+                    )
+                    ids = [movie.item_id for movie in movies or [] if movie.item_id]
+                if not ids:
+                    exists_media = chain.media_exists(mediainfo=mediainfo, server=server_name)
+                    if not exists_media or not exists_media.itemid:
+                        continue
+                    ids = [exists_media.itemid]
+                media_chain = MediaServerChain()
+                for item_id in dict.fromkeys(ids):
+                    try:
+                        media = MediaServerResolver._platform_item_media(
+                            media_chain, server_name, str(item_id)
+                        )
+                    except Exception as error:
+                        logger.warning(f"读取电影版本失败：{server_name}/{item_id} - {error}")
+                        continue
+                    if media.get("path") and media not in result:
+                        result.append(media)
             except Exception as error:
                 logger.warning(
                     f"读取媒体服务器电影洗版基线失败：{server_name} - "

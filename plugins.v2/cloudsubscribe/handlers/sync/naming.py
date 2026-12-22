@@ -737,6 +737,18 @@ class SyncNamingService(OwnerDelegator):
                     backups, f"{cloud_dir}（{len(backups)} 个残留备份）"
                 )
             return cloud_dir, expected[0].name, expected[0]
+        # 只认同片名、同年份且唯一的规格变体，避免误删花絮或共存版本。
+        year = str(getattr(mediainfo, "year", "") or "")
+        if year and year in expected_stem:
+            variants = [
+                item for item in videos
+                if Path(item.name).stem.startswith(expected_stem + " - ")
+                and not is_upgrade_backup_name(item.name)
+                and "[共存-" not in item.name
+                and FileMatcher.media_name_matches(item.name, mediainfo)
+            ]
+            if len(variants) == 1:
+                return cloud_dir, variants[0].name, variants[0]
         return None
 
     @staticmethod
