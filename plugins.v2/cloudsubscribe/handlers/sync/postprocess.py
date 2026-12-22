@@ -2396,7 +2396,7 @@ class PostprocessService(OwnerDelegator):
             resource = item.get("resource") or {}
             if resource.get("source") in {"mikan", "animegarden"}:
                 candidates = anime_file_candidates(
-                    video_files,
+                    self._transfer_filter.select(video_files),
                     resource.get("title") or "",
                     normalize_season(season),
                     target_episodes,

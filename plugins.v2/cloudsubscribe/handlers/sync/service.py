@@ -196,6 +196,12 @@ class SyncHandler:
             else getattr(plugin, "chain", None) if plugin else None
         )
 
+        from ...utils.file_parser import TransferFileFilter
+
+        self._transfer_filter = TransferFileFilter(
+            _get_val("transfer_movie_min_mb", 500), _get_val("transfer_episode_min_mb", 0),
+            _get_val("transfer_max_mb", 0), _get_val("transfer_exclude_words", ""),
+        )
         self._organize_after_transfer = bool(_get_val("organize_after_transfer", True))
         self._organize_subtitles = bool(_get_val("organize_subtitles", True))
         self._subtitle_traditional_to_simplified = bool(

@@ -25,7 +25,7 @@ class FileMatchingService(OwnerDelegator):
         """按结构收集剧集候选，再使用规则组选择文件。"""
         episode_list = list(dict.fromkeys(int(value) for value in episodes))
         candidates = FileMatcher.episode_candidates(
-            files,
+            self._transfer_filter.select(files),
             season,
             episode_list,
             mediainfo=mediainfo if require_media_match else None,
@@ -59,6 +59,7 @@ class FileMatchingService(OwnerDelegator):
             require_media_match: bool = True,
     ) -> tuple:
         """按媒体文件结构收集电影候选，再使用规则组选择。"""
+        files = self._transfer_filter.select(files, movie=True)
         matched = self._search_handler.select_file_candidate(
             FileMatcher.movie_candidates(
                 files,

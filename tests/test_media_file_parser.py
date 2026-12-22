@@ -17,6 +17,19 @@ class TestMediaFileParser(unittest.TestCase):
     媒体文件解析模块测试用例
     """
 
+    def test_transfer_filter(self):
+        files = [{"name": name, "size": size * 1024 ** 2} for name, size in (
+            ("仙逆169预告片.mp4", 300), ("S01E169.Trailer.mkv", 300),
+            ("正片.mp4", 300), ("正片2.mp4", 500), ("小.mp4", 299), ("大.mp4", 501), ("未知.mp4", 0),
+        )]
+        self.assertTrue(MediaFileParser.is_video(files[0]["name"]))
+        self.assertEqual(mod.TransferFileFilter().select(files), files)
+        rule = mod.TransferFileFilter(500, 300, 500, "预告， trailer, ")
+        self.assertEqual(rule.select(files), files[2:4])
+        self.assertEqual(rule.select(files, movie=True), files[3:4])
+        self.assertEqual(mod.TransferFileFilter(0).select(files, movie=True), files)
+        self.assertEqual(mod.TransferFileFilter(max_mb=300).select(files), files[:3] + files[4:5])
+
     def test_is_video_and_subtitle(self):
         # 视频格式测试
         self.assertTrue(MediaFileParser.is_video("Movie.2024.1080p.mkv"))

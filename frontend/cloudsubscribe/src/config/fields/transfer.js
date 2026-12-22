@@ -44,6 +44,44 @@ export function createTransferSection(options) {
         ],
       },
       {
+        title: "文件过滤",
+        icon: "mdi-filter-outline",
+        fields: [
+          {
+            key: "transfer_movie_min_mb",
+            label: "电影最小文件大小（MB）",
+            type: "number",
+            default: 500,
+            min: 0,
+            hint: "按单个文件计算，0 表示不限",
+            cols: 4,
+          },
+          {
+            key: "transfer_episode_min_mb",
+            label: "剧集最小文件大小（MB）",
+            type: "number",
+            min: 0,
+            hint: "按单集文件计算，0 表示不限",
+            cols: 4,
+          },
+          {
+            key: "transfer_max_mb",
+            label: "最大文件大小（MB）",
+            type: "number",
+            min: 0,
+            hint: "电影和剧集共用，0 表示不限",
+            cols: 4,
+          },
+          {
+            key: "transfer_exclude_words",
+            label: "文件名排除词",
+            placeholder: "预告,Trailer,Teaser",
+            hint: "用逗号分隔，文件名包含任一词即跳过。忽略大小写，留空关闭。",
+            cols: 12,
+          },
+        ],
+      },
+      {
         title: "转存控制",
         icon: "mdi-tune-variant",
         fields: [

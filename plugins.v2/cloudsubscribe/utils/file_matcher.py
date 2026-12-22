@@ -285,14 +285,12 @@ class FileMatcher:
 
     @staticmethod
     def movie_candidates(
-            files: list, min_size_mb: int = 500, mediainfo: Any = None
+            files: list, mediainfo: Any = None
     ) -> List[Any]:
-        min_size = max(0, int(min_size_mb or 0)) * 1024 * 1024
         candidates = [
             item
             for item in MediaFileParser.iter_files(files)
             if MediaFileParser.is_video(str(item.get("name") or ""))
-               and int(item.get("size") or 0) >= min_size
                and (mediainfo is None or FileMatcher.media_matches(item, mediainfo))
         ]
         candidates.sort(key=lambda item: int(item.get("size") or 0), reverse=True)

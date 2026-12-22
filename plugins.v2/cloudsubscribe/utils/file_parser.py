@@ -5,6 +5,34 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 
+class TransferFileFilter:
+    """只在转存候选阶段筛选，保留媒体库、历史记录的原始识别结果。"""
+
+    def __init__(self, movie_min_mb=500, episode_min_mb=0, max_mb=0, exclude=""):
+        self.movie_min = movie_min_mb * 1024 ** 2
+        self.episode_min = episode_min_mb * 1024 ** 2
+        self.maximum = max_mb * 1024 ** 2
+        self.excluded = tuple(
+            word.strip().casefold() for word in re.split(r"[,，\n]", exclude or "") if word.strip()
+        )
+
+    def select(self, files, *, movie=False):
+        minimum = self.movie_min if movie else self.episode_min
+        if not (minimum or self.maximum or self.excluded):
+            return files
+        selected = []
+        for item in MediaFileParser.iter_files(files):
+            size = int(item.get("size") or 0)
+            if size < minimum or (self.maximum and not 0 < size <= self.maximum):
+                continue
+            if self.excluded:
+                name = str(item.get("name") or item.get("file_name") or "").casefold()
+                if any(word in name for word in self.excluded):
+                    continue
+            selected.append(item)
+        return selected
+
+
 class MediaFileParser:
     """文件结构和命名解析"""
 
