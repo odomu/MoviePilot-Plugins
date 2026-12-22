@@ -120,13 +120,21 @@ class JuyingResourceService:
             ]
             if not rows:
                 continue
-            selected = next(
-                (
-                    row for row in rows
-                    if str(row.get(response_field) or "").strip().casefold()
-                       == normalized_query
+            matches = [
+                row for row in rows
+                if str(row.get(response_field) or "").strip().casefold() == normalized_query
+                and (not row.get("movie_type") or self._type_matches(row["movie_type"], media_type))
+                and all(not row.get(field) or str(row[field]).strip().casefold() == value.casefold()
+                        for _, value, field in identifier_queries)
+            ]
+            selected = max(
+                matches,
+                key=lambda row: (
+                    bool(year and extract_year(row.get("release_year") or row.get("year")) == str(year)),
+                    title_matches(row.get("title"), titles),
+                    sum(bool(row.get(field)) for _, _, field in identifier_queries),
                 ),
-                None,
+                default=None,
             )
             if not selected:
                 logger.debug(f"[JUYING] {label} ID 查询未返回精确匹配：{query}")
