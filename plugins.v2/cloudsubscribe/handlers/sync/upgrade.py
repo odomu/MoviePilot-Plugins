@@ -385,7 +385,7 @@ class UpgradeService(OwnerDelegator):
                                 )
                                 continue
                         _, provider_score = self._search_handler.select_file_candidate(
-                            [{"name": provider_name, "size": 0}],
+                            [{"_resource_preview": True, "name": provider_name, "size": 0}],
                             mediainfo,
                             subscribe,
                         )

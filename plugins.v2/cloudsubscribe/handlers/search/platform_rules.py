@@ -162,6 +162,7 @@ class PlatformRuleService(OwnerDelegator):
                 page_url = f"https://cloudsubscribe.invalid/resource/{index}"
                 torrent_info = TorrentInfo(
                     title=title or f"resource-{index}",
+                    downloadvolumefactor=0,
                     description=str(resource.get("description") or ""),
                     page_url=page_url,
                     size=max(
@@ -191,6 +192,7 @@ class PlatformRuleService(OwnerDelegator):
                 rule_groups=rule_groups,
                 torrent_list=torrents,
                 mediainfo=mediainfo,
+                preview=True,
             ) or []
             filtered = []
             for item in matched:
@@ -319,12 +321,13 @@ class PlatformRuleService(OwnerDelegator):
             )
             torrent_info = TorrentInfo(
                 title=self._file_filter_title(item, index),
+                downloadvolumefactor=0,
                 description="",
                 page_url=page_url,
                 size=size_bytes,
                 labels=[],
             )
-            if filter_params and not torrent_helper.filter_torrent(
+            if filter_params and torrent_helper and not torrent_helper.filter_torrent(
                     torrent_info=torrent_info, filter_params=filter_params
             ):
                 continue
@@ -337,6 +340,7 @@ class PlatformRuleService(OwnerDelegator):
                 rule_groups=rule_groups,
                 torrent_list=torrents,
                 mediainfo=mediainfo,
+                preview=all(item.get("_resource_preview") for item in candidates),
             )
         except Exception as error:
             logger.error(f"平台优先级规则匹配文件失败：{error}")
@@ -367,6 +371,7 @@ class PlatformRuleService(OwnerDelegator):
             rule_groups: List[str],
             torrent_list: List[Any],
             mediainfo: MediaInfo,
+            preview: bool = False,
     ) -> List[Any]:
         """复用 MoviePilot 过滤模块，避免每次搜索或评分重复加载规则集。"""
         with self._platform_filter_lock:
@@ -378,10 +383,20 @@ class PlatformRuleService(OwnerDelegator):
                 from app.modules.filter import FilterModule
 
                 self._platform_filter_module = FilterModule()
+                from copy import copy
+
                 self._platform_filter_module.init_module()
+                # 资源卡片可能标整季大小，单文件规则留到文件列表阶段执行。
+                preview_module = copy(self._platform_filter_module)
+                preview_module.rule_set = {
+                    key: {**rule, "size_range": None} if rule.get("size_range") else rule
+                    for key, rule in self._platform_filter_module.rule_set.items()
+                }
+                self._platform_preview_module = preview_module
                 self._platform_filter_signature = signature
                 logger.debug("MoviePilot平台过滤规则已同步到 CloudSubscribe")
-            return self._platform_filter_module.filter_torrents(
+            module = self._platform_preview_module if preview else self._platform_filter_module
+            return module.filter_torrents(
                 rule_groups=rule_groups,
                 torrent_list=torrent_list,
                 mediainfo=mediainfo,

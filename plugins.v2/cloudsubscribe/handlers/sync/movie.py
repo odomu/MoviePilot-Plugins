@@ -359,6 +359,7 @@ class MovieSyncProcessor(OwnerDelegator):
                             [{
                                 "name": preview_name,
                                 "size": self._resource_size_bytes(resource.get("size")),
+                                "_resource_preview": True,
                             }],
                             mediainfo,
                             subscribe,
@@ -430,7 +431,7 @@ class MovieSyncProcessor(OwnerDelegator):
                             )
                             continue
                         matched, current_score = self._search_handler.select_file_candidate(
-                            [{"name": provider_name, "size": resource.get("size") or 0}],
+                            [{"_resource_preview": True, "name": provider_name, "size": resource.get("size") or 0}],
                             mediainfo,
                             subscribe,
                         )
