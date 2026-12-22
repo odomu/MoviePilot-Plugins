@@ -996,6 +996,7 @@ class HistoryService(OwnerDelegator):
             "image": getattr(mediainfo, "get_poster_image", lambda: None)(),
             "file_name": item.get("file_name"),
             "strm_path": str(strm_path) if strm_path else "",
+            "cloud_file_path": item.get("cloud_file_path"),
             "notification_kind": (
                 "upgrade"
                 if self._is_upgrade_history(history_record)
