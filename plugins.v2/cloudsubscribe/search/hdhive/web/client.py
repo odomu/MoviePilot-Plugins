@@ -995,6 +995,28 @@ class HDHiveClient:
                 if "signin_days" in source and "signin_days" not in after:
                     after["signin_days"] = source["signin_days"]
             status = checkin_status(payload, data, status_code, message, error_code)
+            # 影巢普通签到有时仅返回成功标志与账户快照，缺少签到提示。
+            if (
+                status == "签到状态未知"
+                and str(mode).strip().lower() == "normal"
+                and status_code == 200 and error_code in ("", "200")
+                and payload.get("success") is True
+                and not payload.get("error") and not data.get("error")
+                and data.get("success") is not False
+                and data.get("checked_in") is None
+                and data.get("already_checked_in") is not True
+                and response_snapshot.get("checked_in_today") is not False
+            ):
+                # 仅比较两次实际读到的数值，不能用缺省零值推断奖励。
+                days, new_days = before.get("signin_days"), response_snapshot.get("signin_days")
+                points, new_points = before.get("points"), response_snapshot.get("points")
+                if (
+                    all(type(v) is int for v in (days, new_days, points, new_points))
+                    and new_days == days + 1 and new_points > points
+                ):
+                    status = "签到成功"
+                elif response_snapshot.get("checked_in_today") is True:
+                    status = "今日已签到"
             already_checked_in = status == "今日已签到"
             success = already_checked_in or status == "签到成功"
         points_before = int(before.get("points") or 0)
