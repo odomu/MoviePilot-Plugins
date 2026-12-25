@@ -73,7 +73,17 @@ class JuyingResourceService:
             self, rows: Iterable[Dict[str, Any]], expected_titles: List[str],
             expected_year: str, media_type: str, tmdb_id: Optional[int],
     ) -> Optional[Dict[str, Any]]:
-        best = None
+        candidates = self._select_movie_candidates(
+            rows, expected_titles, expected_year, media_type, tmdb_id,
+        )
+        return candidates[0] if candidates else None
+
+    def _select_movie_candidates(
+            self, rows: Iterable[Dict[str, Any]], expected_titles: List[str],
+            expected_year: str, media_type: str, tmdb_id: Optional[int],
+    ) -> List[Dict[str, Any]]:
+        """按精确 TMDB、类型、片名与年份排序返回全部候选，供首选无资源时回退。"""
+        scored = []
         for index, row in enumerate(rows):
             exact_tmdb = bool(tmdb_id and self._safe_int(row.get("tmdb_id")) == int(tmdb_id))
             if not exact_tmdb and not self._type_matches(row.get("movie_type"), media_type):
@@ -86,14 +96,26 @@ class JuyingResourceService:
             if media_type == "tv" and expected_year and row_year and row_year != expected_year:
                 continue
             score = (1000 if exact_tmdb else 200) + (60 if row_year == expected_year else 0)
-            candidate = (score, -index, row)
-            if best is None or (score, -index) > (best[0], best[1]):
-                best = candidate
-        return best[2] if best is not None else None
+            scored.append(((score, -index), row, exact_tmdb))
+        scored.sort(key=lambda item: item[0], reverse=True)
+        return [
+            {**row, "_identity_verified": exact_tmdb}
+            for _, row, exact_tmdb in scored
+        ]
 
     def _find_movie(self, title: str, alternative_titles: List[str], year: str,
                     media_type: str, tmdb_id: Optional[object],
                     douban_id: Optional[object], imdb_id: Optional[object]):
+        candidates = self._find_movie_candidates(
+            title, alternative_titles, year, media_type, tmdb_id, douban_id, imdb_id,
+        )
+        return candidates[0] if candidates else None
+
+    def _find_movie_candidates(self, title: str, alternative_titles: List[str], year: str,
+                               media_type: str, tmdb_id: Optional[object],
+                               douban_id: Optional[object], imdb_id: Optional[object],
+                               ) -> List[Dict[str, Any]]:
+        """返回按可信度排序的站内候选；首选条目无资源时可继续尝试后续条目。"""
         titles = list(dict.fromkeys(str(value).strip() for value in [title, *alternative_titles]
                                     if str(value or "").strip()))
         identifier_queries = media_identifier_queries(
@@ -120,30 +142,42 @@ class JuyingResourceService:
             ]
             if not rows:
                 continue
+            # 只按被查询编号和类型硬过滤；其余编号仅作排序依据，
+            # 避免站点脏编号把同作品条目误判为冲突而漏掉。
             matches = [
                 row for row in rows
                 if str(row.get(response_field) or "").strip().casefold() == normalized_query
                 and (not row.get("movie_type") or self._type_matches(row["movie_type"], media_type))
-                and all(not row.get(field) or str(row[field]).strip().casefold() == value.casefold()
-                        for _, value, field in identifier_queries)
             ]
-            selected = max(
-                matches,
-                key=lambda row: (
-                    bool(year and extract_year(row.get("release_year") or row.get("year")) == str(year)),
-                    title_matches(row.get("title"), titles),
-                    sum(bool(row.get(field)) for _, _, field in identifier_queries),
-                ),
-                default=None,
-            )
-            if not selected:
+            if not matches:
                 logger.debug(f"[JUYING] {label} ID 查询未返回精确匹配：{query}")
                 continue
+
+            def _rank(row: Dict[str, Any], _response_field: str = response_field):
+                year_hit = bool(
+                    year and extract_year(row.get("release_year") or row.get("year")) == str(year)
+                )
+                consistent = sum(
+                    1 for _, value, field in identifier_queries
+                    if not str(row.get(field) or "").strip()
+                       or str(row[field]).strip().casefold() == value.casefold()
+                )
+                conflict = any(
+                    str(row.get(field) or "").strip()
+                    and str(row[field]).strip().casefold() != value.casefold()
+                    for _, value, field in identifier_queries
+                    if field != _response_field
+                )
+                return (year_hit, title_matches(row.get("title"), titles), not conflict, consistent)
+
+            ordered = sorted(matches, key=_rank, reverse=True)
             logger.debug(
-                f"[JUYING] {label} ID 精确命中媒体："
-                f"{selected.get('title') or selected.get('id') or query}"
+                f"[JUYING] {label} ID 精确命中 {len(ordered)} 个候选：{query}"
             )
-            return {**selected, "_identity_verified": True}
+            return [
+                {**row, "_identity_verified": True}
+                for row in ordered
+            ]
 
         attempted = set()
         for query in titles:
@@ -160,13 +194,13 @@ class JuyingResourceService:
                     row for row in (payload.get("results") or [])
                     if isinstance(row, dict)
                 ]
-                selected = self._select_movie(
+                candidates = self._select_movie_candidates(
                     rows,
                     titles, year, media_type, tmdb_id,
                 )
-                if selected:
-                    return selected
-        return None
+                if candidates:
+                    return candidates
+        return []
 
     def _load_resources(self, movie_id: int) -> List[Dict[str, Any]]:
         resources, seen = [], set()
@@ -228,53 +262,56 @@ class JuyingResourceService:
             if cached is not None:
                 logger.debug(f"[JUYING] 资源搜索缓存命中，候选 {len(cached)} 个")
                 return [dict(item) for item in cached]
-        movie = self._find_movie(
-            title, alternative_titles, year, media_type,
-            tmdb_id, douban_id, imdb_id,
-        )
-        if not movie:
-            self._search_cache.set(cache_key, [])
-            return []
-        movie_id = self._safe_int(movie.get("id"))
-        if not movie_id:
-            self._search_cache.set(cache_key, [])
-            return []
-        source_url = f"{self._client.base_url}/movie/{movie_id}"
-        identity_verified = bool(movie.get("_identity_verified"))
         context = {"title": title, "alternative_titles": alternative_titles, "year": year,
                    "media_type": media_type, "tmdb_id": tmdb_id,
                    "douban_id": douban_id, "imdb_id": imdb_id, "season": season,
                    "filter_season": filter_season}
-        public_rows = []
-        for row in self._load_resources(movie_id):
-            resource_type = self._resource_type(row)
-            resource_id = str(row.get("id") or "").strip()
-            if not resource_type or not resource_id:
+        public_rows: List[Dict[str, Any]] = []
+        for movie in self._find_movie_candidates(
+                title, alternative_titles, year, media_type,
+                tmdb_id, douban_id, imdb_id,
+        ):
+            movie_id = self._safe_int(movie.get("id"))
+            if not movie_id:
                 continue
-            resource_title = str(row.get("title") or row.get("description") or
-                                 row.get("resource_description") or f"聚影资源 #{resource_id}").strip()
-            resource_season = extract_season(resource_title)
-            if (filter_season and media_type == "tv" and season
-                    and resource_season not in (None, season)):
-                continue
-            self._resource_cache.set(resource_id, dict(row))
-            self._resource_context.set(resource_id, dict(context))
-            public_rows.append({"resource_id": resource_id,
-                                "title": resource_title,
-                                "description": str(
-                                    row.get("resource_description") or row.get("description") or "").strip(),
-                                "size": self._resource_size(row.get("file_size")),
-                                "resource_type": resource_type,
-                                "link_exposed": bool(row.get("link_exposed")),
-                                "link_hidden_reason": str(row.get("link_hidden_reason") or ""),
-                                "update_time": str(row.get("created_at") or ""),
-                                "uploader": str(row.get("uploader") or ""),
-                                "source_url": source_url,
-                                "identity_verified": identity_verified,
-                                "target_season": (
-                                    int(season)
-                                    if identity_verified and season else None
-                                )})
+            source_url = f"{self._client.base_url}/movie/{movie_id}"
+            identity_verified = bool(movie.get("_identity_verified"))
+            candidate_rows: List[Dict[str, Any]] = []
+            for row in self._load_resources(movie_id):
+                resource_type = self._resource_type(row)
+                resource_id = str(row.get("id") or "").strip()
+                if not resource_type or not resource_id:
+                    continue
+                resource_title = str(row.get("title") or row.get("description") or
+                                     row.get("resource_description") or f"聚影资源 #{resource_id}").strip()
+                resource_season = extract_season(resource_title)
+                if (filter_season and media_type == "tv" and season
+                        and resource_season not in (None, season)):
+                    continue
+                self._resource_cache.set(resource_id, dict(row))
+                self._resource_context.set(resource_id, dict(context))
+                candidate_rows.append({"resource_id": resource_id,
+                                       "title": resource_title,
+                                       "description": str(
+                                           row.get("resource_description") or row.get("description") or "").strip(),
+                                       "size": self._resource_size(row.get("file_size")),
+                                       "resource_type": resource_type,
+                                       "link_exposed": bool(row.get("link_exposed")),
+                                       "link_hidden_reason": str(row.get("link_hidden_reason") or ""),
+                                       "update_time": str(row.get("created_at") or ""),
+                                       "uploader": str(row.get("uploader") or ""),
+                                       "source_url": source_url,
+                                       "identity_verified": identity_verified,
+                                       "target_season": (
+                                           int(season)
+                                           if identity_verified and season else None
+                                       )})
+            if candidate_rows:
+                public_rows = candidate_rows
+                logger.debug(
+                    f"[JUYING] 采用站内条目 {movie_id} 的 {len(candidate_rows)} 个资源"
+                )
+                break
         self._search_cache.set(
             cache_key, [dict(item) for item in public_rows]
         )
