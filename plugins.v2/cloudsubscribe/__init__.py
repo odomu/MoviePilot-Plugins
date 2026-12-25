@@ -117,7 +117,7 @@ class CloudSubscribe(_PluginBase):
     # 插件图标
     plugin_icon = "https://raw.githubusercontent.com/odomu/MoviePilot-Plugins/main/icons/cloud.png"
     # 插件版本
-    plugin_version = "1.7.15"
+    plugin_version = "1.7.16"
     # 插件作者
     plugin_author = "odomu"
     # 作者主页
