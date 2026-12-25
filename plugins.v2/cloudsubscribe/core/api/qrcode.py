@@ -5,10 +5,7 @@ import inspect
 from io import BytesIO
 from typing import Any, Dict
 
-import qrcode.image.svg
 from app.log import logger
-
-import qrcode
 from ..cloud import CloudDriveCapability
 from ..delegation import OwnerDelegator
 from ...drive.scanner import DriverRegistry
@@ -19,6 +16,8 @@ class QRCodeService(OwnerDelegator):
 
     @staticmethod
     def _svg_qrcode(value: str) -> str:
+        import qrcode.image.svg
+
         image = qrcode.make(
             value,
             image_factory=qrcode.image.svg.SvgPathImage,

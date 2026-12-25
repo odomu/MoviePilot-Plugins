@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import datetime
 import re
+from importlib.util import find_spec
 from typing import Any, Dict, List, Tuple
 from urllib.parse import quote, urlencode
 
@@ -539,6 +540,7 @@ class PageApi(OwnerDelegator):
                         "defaults": UIConfig.normalize_config(UIConfig.get_default_config()),
                         "mediaservers": UIConfig.get_media_server_options(),
                         "checkin_schemas": get_checkin_schemas(),
+                        "agent_available": find_spec("app.agent") is not None,
                         "cloud_drives": cloud_drives,
                     },
                 }

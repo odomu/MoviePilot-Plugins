@@ -15,18 +15,6 @@ from apscheduler.triggers.date import DateTrigger
 from fastapi import Depends
 
 from .. import OwnerDelegator
-from ..agent import (
-    CloudSubscribeCacheClearTool,
-    CloudSubscribeCheckinTool,
-    CloudSubscribeCheckinHistoryTool,
-    CloudSubscribeConfigUpdateTool,
-    CloudSubscribeLinksTool,
-    CloudSubscribePerformanceTool,
-    CloudSubscribeResourceSearchTool,
-    CloudSubscribeResourceSelectTool,
-    CloudSubscribeStatusTool,
-    CloudSubscribeSyncTool,
-)
 from ..config import UIConfig
 
 
@@ -555,17 +543,23 @@ class MoviePilotRegistration(OwnerDelegator):
     def get_agent_tools(self) -> List[Type]:
         if not self._enabled or not self._agent_enabled:
             return []
+        try:
+            from .. import agent
+        except ModuleNotFoundError as error:
+            if error.name not in ("app.agent", "app.agent.tools", "app.agent.tools.base", "app.agent.tools.tags"):
+                raise
+            return []
         return [
-            CloudSubscribeStatusTool,
-            CloudSubscribeSyncTool,
-            CloudSubscribeCheckinTool,
-            CloudSubscribeCheckinHistoryTool,
-            CloudSubscribeLinksTool,
-            CloudSubscribeResourceSearchTool,
-            CloudSubscribeResourceSelectTool,
-            CloudSubscribeCacheClearTool,
-            CloudSubscribeConfigUpdateTool,
-            CloudSubscribePerformanceTool,
+            agent.CloudSubscribeStatusTool,
+            agent.CloudSubscribeSyncTool,
+            agent.CloudSubscribeCheckinTool,
+            agent.CloudSubscribeCheckinHistoryTool,
+            agent.CloudSubscribeLinksTool,
+            agent.CloudSubscribeResourceSearchTool,
+            agent.CloudSubscribeResourceSelectTool,
+            agent.CloudSubscribeCacheClearTool,
+            agent.CloudSubscribeConfigUpdateTool,
+            agent.CloudSubscribePerformanceTool,
         ]
 
     @staticmethod

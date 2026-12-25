@@ -940,6 +940,7 @@ const sourceTest = reactive({
 
 function applyOptions(data) {
   applyDisplayCatalog(data)
+  if ("agent_available" in data) options.agentAvailable = data.agent_available
   Object.entries(data.defaults || {}).forEach(([key, value]) => {
     if (!(key in config)) config[key] = value
   })

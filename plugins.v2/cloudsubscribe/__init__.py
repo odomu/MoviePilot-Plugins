@@ -99,6 +99,14 @@ _COMPONENT_TYPES = (
 )
 
 
+def _clear_agent_tools_cache() -> None:
+    from app.core.plugin import PluginManager
+
+    clear_cache = getattr(PluginManager(), "clear_plugin_agent_tools_cache", None)
+    if callable(clear_cache):
+        clear_cache()
+
+
 class CloudSubscribe(_PluginBase):
     """网盘订阅助手插件。"""
 
@@ -542,8 +550,7 @@ class CloudSubscribe(_PluginBase):
                 self._apply_notification_config(config)
                 self._get_component(MessageRoutingHook).install()
                 self._applied_config = copy.deepcopy(config)
-                from app.core.plugin import PluginManager
-                PluginManager().clear_plugin_agent_tools_cache()
+                _clear_agent_tools_cache()
                 logger.info("基础开关或扩展名/通知配置已热更新，网盘与搜索客户端保持运行")
                 return
         self.stop_service(preserve_subscribe_queue=not reset_runtime)
@@ -636,8 +643,7 @@ class CloudSubscribe(_PluginBase):
         action = "插件初始化" if reset_runtime else "插件配置已应用"
         self._applied_config = copy.deepcopy(config)
         self._sync_strm_proxy_server()
-        from app.core.plugin import PluginManager
-        PluginManager().clear_plugin_agent_tools_cache()
+        _clear_agent_tools_cache()
         logger.info(
             f"{action}：接管时段={self._block_start_time}~{self._block_end_time}, "
             f"平台下载策略={self._platform_download_policy}, "

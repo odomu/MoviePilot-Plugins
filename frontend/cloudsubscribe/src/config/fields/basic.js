@@ -16,13 +16,17 @@ export function createBasicSection(cloudDriveItems, options = {}) {
             hint: "刷新主界面生效",
             cols: 4,
           },
-          {
-            key: "agent_enabled",
-            label: "启用智能体工具",
-            type: "switch",
-            hint: "允许智能体查询与调度",
-            cols: 4,
-          },
+          ...(options.agentAvailable === false
+            ? []
+            : [
+                {
+                  key: "agent_enabled",
+                  label: "启用智能体工具",
+                  type: "switch",
+                  hint: "允许智能体查询与调度",
+                  cols: 4,
+                },
+              ]),
           {
             key: "direct_transfer_enabled",
             label: "链接直达转存",

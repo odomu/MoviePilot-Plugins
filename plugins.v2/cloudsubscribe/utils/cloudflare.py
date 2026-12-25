@@ -22,9 +22,18 @@ from typing import Any, Dict, Optional
 from urllib.parse import quote, unquote, urlparse, urlsplit
 
 from app.core.config import settings
-from app.helper.browser import PlaywrightHelper
 from app.log import logger
 from curl_cffi import requests
+
+try:
+    from app.helper.browser import PlaywrightHelper
+except ImportError:
+    PlaywrightHelper = None
+
+try:
+    from app.sdk.browser import get_browser_queue_status
+except ImportError:
+    get_browser_queue_status = None
 
 try:
     from cloakbrowser import launch_context
@@ -237,6 +246,20 @@ def browser_proxy(proxy: Any) -> Optional[Dict[str, str]]:
     return result
 
 
+def _platform_browser_available() -> bool:
+    """只把宿主已配置的浏览器视为平台实现；Lite 的零容量 SDK 不算可用。"""
+    if _platform_launch_context is None:
+        return False
+    if get_browser_queue_status is None:
+        return True
+    return get_browser_queue_status().limit > 0
+
+
+def _browser_disabled() -> bool:
+    """宿主和插件自带浏览器都不可用时才降级。"""
+    return not _platform_browser_available() and launch_context is None
+
+
 def launch_challenge_context(proxy: Any):
     """拉起反盾浏览器上下文：优先平台接口（v3），回退 cloakbrowser（v2）。"""
     options = {
@@ -245,11 +268,12 @@ def launch_challenge_context(proxy: Any):
         "humanize": platform_setting("CLOAKBROWSER_HUMANIZE", True),
         "human_preset": platform_setting("CLOAKBROWSER_HUMAN_PRESET", "careful"),
     }
-    if _platform_launch_context is not None:
+    if _platform_browser_available():
         return _platform_launch_context(**options)
-    if launch_context is None:
-        raise RuntimeError("未安装 cloakbrowser，无法拉起反盾浏览器上下文")
-    return launch_context(**options)
+    if launch_context is not None:
+        logger.info("宿主浏览器不可用，使用插件已安装的 cloakbrowser")
+        return launch_context(**options)
+    raise RuntimeError("当前环境未提供浏览器，无法拉起反盾浏览器上下文")
 
 
 def block_heavy_resources(page) -> None:
@@ -348,9 +372,8 @@ class BrowserPageSession:
         self._timeout = max(5, int(timeout or 30))
         self._prepare = prepare
         self._idle_seconds = max(1.0, float(idle_seconds or IDLE_RELEASE_SECONDS))
-        self._executor = ThreadPoolExecutor(
-            max_workers=1, thread_name_prefix=f"{self._name}-Browser"
-        )
+        self._executor = None
+        self._executor_lock = threading.Lock()
         self._context = None
         self._page = None
         self._current_proxy = None
@@ -374,6 +397,13 @@ class BrowserPageSession:
         """在会话线程内执行页面流程 ``callback(page)``。"""
         target_proxy = self._proxy if proxy is None else proxy
         budget = float(wait_timeout or 0) or (self._timeout + 60)
+        if _browser_disabled() or (_platform_launch_context is None and launch_context is None):
+            raise RuntimeError("当前 MoviePilot 环境不提供本地浏览器，请检查宿主能力或配置外部服务")
+        with self._executor_lock:
+            if self._executor is None:
+                self._executor = ThreadPoolExecutor(
+                    max_workers=1, thread_name_prefix=f"{self._name}-Browser"
+                )
         future = self._executor.submit(self._run, callback, target_proxy)
         return future.result(timeout=budget)
 
@@ -388,6 +418,8 @@ class BrowserPageSession:
 
     def close(self) -> None:
         """关闭浏览器上下文（释放动作在会话线程内执行）。"""
+        if self._executor is None:
+            return
         try:
             self._executor.submit(self._close_locked).result(timeout=5)
         except Exception:
@@ -860,6 +892,24 @@ def playwright_snapshot(url: str, proxy: Any, timeout: int, gate):
             "user_agent": page.evaluate("navigator.userAgent") or "",
         }
 
+    # Lite 的 PlaywrightHelper.action 是空实现，独立安装的浏览器需直接打开页面。
+    if PlaywrightHelper is None or (
+        get_browser_queue_status is not None and not _platform_browser_available()
+    ):
+        if _browser_disabled():
+            return None
+
+        def local_snapshot():
+            context = launch_challenge_context(proxy)
+            try:
+                page = context.new_page()
+                page.goto(url, wait_until="domcontentloaded", timeout=timeout * 1000)
+                return snapshot(page)
+            finally:
+                context.close()
+
+        return gate.run(local_snapshot)
+
     return gate.run(lambda: PlaywrightHelper().action(
         url=url,
         callback=snapshot,
@@ -879,7 +929,7 @@ class CloudflareChallengeSolver:
             self, url: str, proxy: Any = None, timeout: int = 35
     ) -> Optional[Dict[str, Any]]:
         """过盾并提取 cookies/user_agent/html；无可用浏览器或失败返回 ``None``。"""
-        if _platform_launch_context is None and launch_context is None:
+        if _browser_disabled() or (_platform_launch_context is None and launch_context is None):
             return None
         host = urlsplit(url).netloc or url
         started = time.monotonic()
