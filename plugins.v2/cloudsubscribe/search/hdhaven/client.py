@@ -1,5 +1,7 @@
 """HDHaven 统一网络请求、鉴权会话与风控客户端。"""
 
+import hashlib
+import re
 import threading
 import time
 from typing import Any, Callable, Dict, Optional
@@ -28,6 +30,14 @@ class HDHavenError(RuntimeError):
         self.status_code = int(status_code or 0)
 
 
+def account_key(username: str, app_key: str, access_token: str) -> str:
+    """隔离两种认证方式的限流与缓存，键名不包含授权凭据。"""
+    if app_key or access_token:
+        digest = hashlib.sha256(f"{app_key}:{access_token}".encode()).hexdigest()
+        return f"openapi:{digest}"
+    return username or "default"
+
+
 class HDHavenClient:
     """HDHaven 接口请求与用户鉴权客户端。"""
 
@@ -43,7 +53,12 @@ class HDHavenClient:
             request_interval: float = 1.0,
             get_data_func: Optional[Callable] = None,
             save_data_func: Optional[Callable] = None,
+            app_key: str = "",
+            access_token: str = "",
     ):
+        self.app_key = app_key.strip()
+        self.access_token = access_token.strip()
+        self.openapi = bool(self.app_key or self.access_token)
         self.base_url = (base_url or self.DEFAULT_BASE_URL).rstrip("/")
         self.username = str(username or "").strip()
         self.password = str(password or "").strip()
@@ -54,13 +69,14 @@ class HDHavenClient:
         self._save_data_func = save_data_func
 
         self._proxies = normalize_proxies(proxy)
-        self._session = self._create_session()
+        self._session = requests.Session() if self.openapi else self._create_session()
 
         self._lock = threading.RLock()
         self._turnstile_solver: Optional[HDHavenTurnstile] = None
         self._turnstile_site_key: str = ""
 
-        session_key = f"hdhaven:{self.username or 'default'}"
+        self.account_key = account_key(self.username, self.app_key, self.access_token)
+        session_key = f"hdhaven:{self.account_key}"
         self._session_key = session_key
         self._request_gate = RequestGate.shared(
             "HDHaven API",
@@ -78,7 +94,8 @@ class HDHavenClient:
             max_requests_per_window=30,
             request_window_seconds=60.0,
         )
-        self._restore_session()
+        if not self.openapi:
+            self._restore_session()
 
     def _create_session(self) -> requests.Session:
         """创建带浏览器指纹的会话；站点按 sec-fetch-*/sec-ch-ua* 头判定浏览器，缺失即 403。"""
@@ -191,7 +208,46 @@ class HDHavenClient:
     def cooldown_remaining(self) -> float:
         return self._request_gate.cooldown_remaining
 
+    def open_request(self, method: str, path: str, *, params=None, body=None):
+        """官方 API 固定使用站点指定的 HTTPS 地址，不向镜像或跳转地址发送凭据。"""
+        if not self.app_key or not self.access_token:
+            raise HDHavenError("请同时填写栖影应用凭证和用户授权令牌")
+        try:
+            resp = gated_idempotent_request(
+                self._request_gate, self._session.request, method,
+                f"{self.DEFAULT_BASE_URL}/api/openapi/v1/{path}",
+                headers={
+                    "X-HDHaven-App-Key": self.app_key,
+                    "Authorization": f"Bearer {self.access_token}",
+                },
+                params=params, json=body, allow_redirects=False,
+                proxies=self._proxies, timeout=15,
+            )
+            payload = resp.json()
+        except (RequestGateCancelled, RequestGateCooldown) as err:
+            raise HDHavenError("栖影请求已暂停", code="rate_limited") from err
+        except Exception:
+            raise HDHavenError("栖影 OpenAPI 请求或响应解析失败") from None
+        if not isinstance(payload, dict) or resp.status_code != 200 or payload.get("success") is not True:
+            code = str(payload.get("code") or "") if isinstance(payload, dict) else ""
+            if not re.fullmatch(r"[A-Z0-9_]{1,64}", code):
+                code = "REQUEST_FAILED"
+            raise HDHavenError(
+                f"栖影 OpenAPI 返回 HTTP {resp.status_code} ({code})",
+                code=code, status_code=resp.status_code,
+            )
+        return resp
+
+    def unlock_openapi(self, slug: str, max_points: int):
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", slug) or not 0 <= max_points <= 1000000:
+            raise HDHavenError("无效的栖影资源标识或积分上限")
+        return self.open_request(
+            "POST", f"resources/{slug}/unlock", body={"max_points": max_points},
+        )
+
     def login(self, force: bool = False) -> str:
+        if self.openapi:
+            raise HDHavenError("OpenAPI 模式不使用网页登录")
         if self.token and not force:
             return self.token
         if not self.username or not self.password:
@@ -394,7 +450,7 @@ class HDHavenClient:
         return resp
 
     def get_account_info(self) -> Dict[str, Any]:
-        resp = self.request("GET", "/api/auth/me")
+        resp = self.open_request("GET", "me") if self.openapi else self.request("GET", "/api/auth/me")
         if resp.status_code != 200:
             snippet = self._response_snippet(resp)
             raise HDHavenError(
@@ -434,8 +490,13 @@ class HDHavenClient:
         endpoint = "/api/account/checkin/gamble" if is_gambler else "/api/account/checkin"
         mode_text = "赌狗签到" if is_gambler else "普通签到"
         try:
-            resp = self.request("POST", endpoint)
-            if resp.status_code == 409:
+            if self.openapi:
+                resp = self.open_request("POST", "checkin/gamble" if is_gambler else "checkin")
+            else:
+                resp = self.request("POST", endpoint)
+            if resp.status_code == 409 or (
+                    self.openapi and (resp.json().get("data") or {}).get("already_checked_in")
+            ):
                 return {
                     "success": True,
                     "already_checked_in": True,
@@ -473,7 +534,7 @@ class HDHavenClient:
                 "status_code": 200,
             }
         except HDHavenError as err:
-            if err.status_code == 409 or "今日已签到" in str(err):
+            if not self.openapi and (err.status_code == 409 or "今日已签到" in str(err)):
                 return {
                     "success": True,
                     "already_checked_in": True,

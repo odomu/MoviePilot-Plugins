@@ -15,6 +15,14 @@ from ...core.definitions import (
 )
 
 
+def _checkin_ready(owner: Any) -> bool:
+    key = getattr(owner, "_hdhaven_app_key", "")
+    token = getattr(owner, "_hdhaven_access_token", "")
+    if key or token:
+        return bool(key and token)
+    return bool(getattr(owner, "_hdhaven_username", "") and getattr(owner, "_hdhaven_password", ""))
+
+
 class HDHavenSourceDefinition(SearchSourceDefinition):
     """HDHaven 搜索渠道自描述规范。"""
 
@@ -27,6 +35,8 @@ class HDHavenSourceDefinition(SearchSourceDefinition):
     def configure_owner(cls, owner: Any, config: Dict[str, Any]) -> None:
         value = lambda key, default=None: cls.config_value(owner.__dict__, key, default)
         owner._hdhaven_base_url = str(value("hdhaven_base_url", "https://hdhaven.com") or "https://hdhaven.com").strip()
+        owner._hdhaven_app_key = str(value("hdhaven_app_key", "") or "").strip()
+        owner._hdhaven_access_token = str(value("hdhaven_access_token", "") or "").strip()
         owner._hdhaven_username = str(value("hdhaven_username", "") or "")
         owner._hdhaven_password = str(value("hdhaven_password", "") or "")
         owner._hdhaven_auto_unlock = bool(value("hdhaven_auto_unlock", True))
@@ -55,7 +65,8 @@ class HDHavenSourceDefinition(SearchSourceDefinition):
         return build_checkin_definition(
             cls,
             credential_attrs=("_hdhaven_username", "_hdhaven_password"),
-            credential_keys=("hdhaven_username", "hdhaven_password"),
+            credential_keys=("hdhaven_username", "hdhaven_password", "hdhaven_app_key", "hdhaven_access_token"),
+            ready=_checkin_ready,
             error_types=(HDHavenError,),
             modes=("normal", "gambler"),
             mode_labels={"normal": "普通签到", "gambler": "赌狗签到"},
@@ -78,6 +89,22 @@ class HDHavenSourceDefinition(SearchSourceDefinition):
                         account_key="search:hdhaven",
                         compact=True,
                         cols=12,
+                    ),
+                    FieldSpec(
+                        key="hdhaven_app_key",
+                        label="OpenAPI 应用凭证（可选）",
+                        type="password",
+                        default="",
+                        hint="填写已审核应用的凭证和用户令牌后使用官方接口。两项均留空时沿用网页登录。",
+                        cols=6,
+                    ),
+                    FieldSpec(
+                        key="hdhaven_access_token",
+                        label="OpenAPI 用户授权令牌",
+                        type="password",
+                        default="",
+                        hint="使用同一应用通过 OAuth 授权取得的令牌。官方接口仅查询网盘资源。",
+                        cols=6,
                     ),
                     FieldSpec(
                         key="hdhaven_base_url",
@@ -210,9 +237,16 @@ class HDHavenSourceDefinition(SearchSourceDefinition):
     def create_client(cls, config: Dict[str, Any], context: Optional[Any] = None) -> Any:
         username = str(cls.config_value(config, "hdhaven_username", "") or "").strip()
         password = str(cls.config_value(config, "hdhaven_password", "") or "").strip()
-        if not username or not password:
+        app_key = str(cls.config_value(config, "hdhaven_app_key", "") or "").strip()
+        access_token = str(cls.config_value(config, "hdhaven_access_token", "") or "").strip()
+        if app_key or access_token:
+            if not app_key or not access_token:
+                return None
+        elif not username or not password:
             return None
         return HDHavenClient(
+            app_key=app_key,
+            access_token=access_token,
             username=username,
             password=password,
             base_url=str(
