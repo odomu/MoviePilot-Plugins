@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
-from .client import HDHavenClient, HDHavenError
+from .web import HDHavenClient, HDHavenWebError
+from .open import HDHavenOpenAPIClient, HDHavenOpenAPIError
 from .provider import create_hdhaven_provider
 from ...core.definitions import (
     CheckinDefinition,
@@ -15,12 +16,32 @@ from ...core.definitions import (
 )
 
 
+def _is_openapi_mode(owner: Any) -> bool:
+    """当前是否使用 HDHaven OpenAPI 查询模式（默认 OpenAPI）。"""
+    mode = str(
+        getattr(owner, "_hdhaven_query_mode", "api") or "api"
+    ).strip().lower()
+    return mode != "web"
+
+
 def _checkin_ready(owner: Any) -> bool:
-    key = getattr(owner, "_hdhaven_app_key", "")
-    token = getattr(owner, "_hdhaven_access_token", "")
-    if key or token:
-        return bool(key and token)
-    return bool(getattr(owner, "_hdhaven_username", "") and getattr(owner, "_hdhaven_password", ""))
+    """OpenAPI 模式要求应用凭证与用户 Token，WebAPI 模式校验账号密码。"""
+    if _is_openapi_mode(owner):
+        return bool(
+            str(getattr(owner, "_hdhaven_api_key", "") or "").strip()
+            and str(getattr(owner, "_hdhaven_access_token", "") or "").strip()
+        )
+    return bool(
+        getattr(owner, "_hdhaven_username", None)
+        and getattr(owner, "_hdhaven_password", None)
+    )
+
+
+def _checkin_hint(owner: Any) -> str:
+    """按查询模式给出对应的未配置提示。"""
+    if _is_openapi_mode(owner):
+        return "请先配置并保存 HDHaven 应用凭证和用户授权 Token"
+    return "请先配置并保存 HDHaven 账号和密码"
 
 
 class HDHavenSourceDefinition(SearchSourceDefinition):
@@ -32,10 +53,15 @@ class HDHavenSourceDefinition(SearchSourceDefinition):
     order = 20
 
     @classmethod
-    def configure_owner(cls, owner: Any, config: Dict[str, Any]) -> None:
+    def configure_owner(cls, owner: Any, config: Mapping[str, Any]) -> None:
         value = lambda key, default=None: cls.config_value(owner.__dict__, key, default)
-        owner._hdhaven_base_url = str(value("hdhaven_base_url", "https://hdhaven.com") or "https://hdhaven.com").strip()
-        owner._hdhaven_app_key = str(value("hdhaven_app_key", "") or "").strip()
+        mode = str(value("hdhaven_query_mode", "api") or "api").strip().lower()
+        owner._hdhaven_query_mode = mode if mode in {"api", "web"} else "api"
+        owner._hdhaven_base_url = str(
+            value("hdhaven_base_url", "https://hdhaven.com") or "https://hdhaven.com"
+        ).strip().rstrip("/")
+        owner._hdhaven_api_key = str(value("hdhaven_api_key", "") or "").strip()
+        owner._hdhaven_client_id = str(value("hdhaven_client_id", "") or "").strip()
         owner._hdhaven_access_token = str(value("hdhaven_access_token", "") or "").strip()
         owner._hdhaven_username = str(value("hdhaven_username", "") or "")
         owner._hdhaven_password = str(value("hdhaven_password", "") or "")
@@ -53,7 +79,9 @@ class HDHavenSourceDefinition(SearchSourceDefinition):
             cls, config: Dict[str, Any], context: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         points = max(0, int((context or {}).get("confirmed_unlock_points") or 0))
+        mode = str(config.get("hdhaven_query_mode") or "api").strip().lower()
         return {
+            "hdhaven_query_mode": mode if mode in {"api", "web"} else "api",
             "hdhaven_auto_unlock": False,
             "hdhaven_max_unlock_points": points,
             "hdhaven_max_points_per_sub": points,
@@ -61,15 +89,19 @@ class HDHavenSourceDefinition(SearchSourceDefinition):
 
     @classmethod
     def get_checkin_definition(cls) -> Optional[CheckinDefinition]:
-        """自动注册 HDHaven 签到契约：模式下拉框由 modes 自动生成。"""
+        """自动注册 HDHaven 签到契约：WebAPI 与 OpenAPI 共用同一执行器。"""
         return build_checkin_definition(
             cls,
             credential_attrs=("_hdhaven_username", "_hdhaven_password"),
-            credential_keys=("hdhaven_username", "hdhaven_password", "hdhaven_app_key", "hdhaven_access_token"),
-            ready=_checkin_ready,
-            error_types=(HDHavenError,),
+            credential_keys=(
+                "hdhaven_query_mode", "hdhaven_username", "hdhaven_password",
+                "hdhaven_api_key", "hdhaven_access_token",
+            ),
+            error_types=(HDHavenWebError, HDHavenOpenAPIError),
             modes=("normal", "gambler"),
             mode_labels={"normal": "普通签到", "gambler": "赌狗签到"},
+            ready=_checkin_ready,
+            hint=_checkin_hint,
             group_title="HDHaven 签到",
             enable_cols=4,
             group_hint="赌狗签到有几率暴击获得多倍积分，也有几率扣除积分。",
@@ -82,6 +114,7 @@ class HDHavenSourceDefinition(SearchSourceDefinition):
                 tab="hdhaven",
                 title="HDHaven",
                 icon="mdi-movie-open-star-outline",
+                hint="默认使用 OpenAPI（应用凭证 + OAuth 用户授权）；WebAPI 仍可手动切换使用账号密码登录。",
                 fields=[
                     FieldSpec(
                         key="hdhaven_account_info",
@@ -91,27 +124,57 @@ class HDHavenSourceDefinition(SearchSourceDefinition):
                         cols=12,
                     ),
                     FieldSpec(
-                        key="hdhaven_app_key",
-                        label="OpenAPI 应用凭证（可选）",
-                        type="password",
-                        default="",
-                        hint="填写已审核应用的凭证和用户令牌后使用官方接口。两项均留空时沿用网页登录。",
-                        cols=6,
-                    ),
-                    FieldSpec(
-                        key="hdhaven_access_token",
-                        label="OpenAPI 用户授权令牌",
-                        type="password",
-                        default="",
-                        hint="使用同一应用通过 OAuth 授权取得的令牌。官方接口仅查询网盘资源。",
-                        cols=6,
+                        key="hdhaven_query_mode",
+                        label="查询模式",
+                        type="select",
+                        default="api",
+                        options=[
+                            {"title": "OpenAPI", "value": "api"},
+                            {"title": "WebAPI", "value": "web"},
+                        ],
+                        cols=4,
                     ),
                     FieldSpec(
                         key="hdhaven_base_url",
                         label="服务地址",
-                        placeholder="https://hdhaven.org",
+                        placeholder="https://hdhaven.com",
                         default="https://hdhaven.com",
+                        cols=8,
+                    ),
+                    FieldSpec(
+                        key="hdhaven_api_key",
+                        label="应用凭证 / App Key",
+                        type="password",
+                        hint="我的应用中签发的 hda_ 应用凭证",
+                        cols=6,
+                        show_condition="config.hdhaven_query_mode === 'api'",
+                    ),
+                    FieldSpec(
+                        key="hdhaven_client_id",
+                        label="应用编号 / Client ID",
+                        cols=6,
+                        show_condition="config.hdhaven_query_mode === 'api'",
+                    ),
+                    FieldSpec(
+                        key="hdhaven_redirect_uri",
+                        label="OAuth Redirect URI",
+                        hint="必须与 HDHaven 应用登记的回调白名单完全一致，且不能包含 fragment。",
                         cols=12,
+                        show_condition="config.hdhaven_query_mode === 'api'",
+                    ),
+                    FieldSpec(
+                        key="hdhaven_oauth",
+                        type="hdhaven-oauth",
+                        cols=12,
+                        show_condition="config.hdhaven_query_mode === 'api'",
+                    ),
+                    FieldSpec(
+                        key="hdhaven_access_token",
+                        label="用户授权 Token",
+                        type="password",
+                        hint="完成 OAuth 授权后自动填入的长期 hdt_ Token",
+                        cols=12,
+                        show_condition="config.hdhaven_query_mode === 'api'",
                     ),
                     FieldSpec(
                         key="hdhaven_username",
@@ -119,6 +182,7 @@ class HDHavenSourceDefinition(SearchSourceDefinition):
                         default="",
                         hint="填写 HDHaven 账号用户名，后台将通过 Turnstile 自动登录鉴权",
                         cols=6,
+                        show_condition="config.hdhaven_query_mode === 'web'",
                     ),
                     FieldSpec(
                         key="hdhaven_password",
@@ -126,6 +190,7 @@ class HDHavenSourceDefinition(SearchSourceDefinition):
                         type="password",
                         default="",
                         cols=6,
+                        show_condition="config.hdhaven_query_mode === 'web'",
                     ),
                     FieldSpec(
                         key="test_hdhaven",
@@ -144,7 +209,7 @@ class HDHavenSourceDefinition(SearchSourceDefinition):
                     FieldSpec(
                         key="hdhaven_auto_unlock",
                         label="允许积分解锁",
-                        hint="关闭时仅转存免费资源，开启后将按预算安全解锁",
+                        hint="关闭仅转存免费资源，开启按预算解锁",
                         type="switch",
                         default=True,
                         cols=4,
@@ -184,7 +249,7 @@ class HDHavenSourceDefinition(SearchSourceDefinition):
                         default=4,
                         min=1,
                         max=20,
-                        cols=6,
+                        cols=4,
                     ),
                     FieldSpec(
                         key="hdhaven_timeout",
@@ -195,7 +260,7 @@ class HDHavenSourceDefinition(SearchSourceDefinition):
                         min=5,
                         max=120,
                         suffix="秒",
-                        cols=6,
+                        cols=4,
                     ),
                     FieldSpec(
                         key="hdhaven_request_interval",
@@ -207,19 +272,20 @@ class HDHavenSourceDefinition(SearchSourceDefinition):
                         max=10.0,
                         step=0.5,
                         suffix="秒",
-                        cols=6,
+                        cols=4,
                     ),
                     FieldSpec(
                         key="hdhaven_unlocks_per_minute",
                         label="每分钟解锁次数",
-                        hint="解锁频次限制，默认 5 次",
+                        hint="WebAPI 解锁频次限制，默认 5 次",
                         type="number",
                         default=5,
                         min=1,
                         max=10,
                         step=1,
                         suffix="次/分钟",
-                        cols=6,
+                        cols=4,
+                        show_condition="config.hdhaven_query_mode === 'web'",
                     ),
                     FieldSpec(
                         key="hdhaven_magnet_enabled",
@@ -227,7 +293,8 @@ class HDHavenSourceDefinition(SearchSourceDefinition):
                         hint="按优先级获取 HDHaven 原生磁力资源（Torrentio/海外高种）",
                         type="switch",
                         default=False,
-                        cols=12,
+                        cols=8,
+                        show_condition="config.hdhaven_query_mode === 'web'",
                     ),
                 ],
             ),
@@ -235,26 +302,41 @@ class HDHavenSourceDefinition(SearchSourceDefinition):
 
     @classmethod
     def create_client(cls, config: Dict[str, Any], context: Optional[Any] = None) -> Any:
+        ctx = context or {}
+        proxy = ctx.get("proxy")
+        mode = str(
+            cls.config_value(config, "hdhaven_query_mode", "api") or "api"
+        ).strip().lower()
+        request_interval = float(
+            cls.config_value(config, "hdhaven_request_interval", 2.0) or 2.0
+        )
+        base_url = str(
+            cls.config_value(config, "hdhaven_base_url", "https://hdhaven.com")
+            or "https://hdhaven.com"
+        ).strip().rstrip("/")
+        if mode != "web":
+            app_key = str(cls.config_value(config, "hdhaven_api_key", "") or "").strip()
+            if not app_key:
+                return None
+            return HDHavenOpenAPIClient(
+                app_key=app_key,
+                client_id=str(cls.config_value(config, "hdhaven_client_id", "") or "").strip(),
+                access_token=str(cls.config_value(config, "hdhaven_access_token", "") or "").strip(),
+                base_url=base_url,
+                proxy=proxy,
+                timeout=max(5, min(int(cls.config_value(config, "hdhaven_timeout", 60) or 60), 120)),
+                request_interval=request_interval,
+            )
         username = str(cls.config_value(config, "hdhaven_username", "") or "").strip()
         password = str(cls.config_value(config, "hdhaven_password", "") or "").strip()
-        app_key = str(cls.config_value(config, "hdhaven_app_key", "") or "").strip()
-        access_token = str(cls.config_value(config, "hdhaven_access_token", "") or "").strip()
-        if app_key or access_token:
-            if not app_key or not access_token:
-                return None
-        elif not username or not password:
+        if not username or not password:
             return None
         return HDHavenClient(
-            app_key=app_key,
-            access_token=access_token,
             username=username,
             password=password,
-            base_url=str(
-                cls.config_value(config, "hdhaven_base_url", HDHavenClient.DEFAULT_BASE_URL)
-                or HDHavenClient.DEFAULT_BASE_URL
-            ),
-            proxy=(context or {}).get("proxy"),
-            request_interval=float(cls.config_value(config, "hdhaven_request_interval", 1.0) or 1.0),
+            base_url=base_url or HDHavenClient.DEFAULT_BASE_URL,
+            proxy=proxy,
+            request_interval=request_interval,
             **cls.storage_hooks(context),
         )
 
@@ -273,4 +355,3 @@ class HDHavenSourceDefinition(SearchSourceDefinition):
         if hdhaven_service and getattr(hdhaven_service, "available", False):
             return create_hdhaven_provider(hdhaven_service)
         return None
-

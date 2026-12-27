@@ -134,6 +134,20 @@ class MoviePilotRegistration(OwnerDelegator):
                 "summary": "校验HDHive OAuth回调并换取用户Token",
             },
             {
+                "path": "/hdhaven/oauth/start",
+                "endpoint": self.api_vue_hdhaven_oauth_start,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "生成HDHaven OpenAPI用户授权链接",
+            },
+            {
+                "path": "/hdhaven/oauth/exchange",
+                "endpoint": self.api_vue_hdhaven_oauth_exchange,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "校验HDHaven OAuth回调并换取用户Token",
+            },
+            {
                 "path": "/checkin/overview",
                 "endpoint": self.api_vue_checkin_overview,
                 "methods": ["GET"],

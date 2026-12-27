@@ -21,7 +21,8 @@ register_mock("cloudsubscribe.core.search")
 register_mock("cloudsubscribe.core.services")
 register_mock("cloudsubscribe.search")
 register_mock("cloudsubscribe.search.hdhaven")
-register_mock("cloudsubscribe.search.hdhaven.security")
+register_mock("cloudsubscribe.search.hdhaven.web")
+register_mock("cloudsubscribe.search.hdhaven.web.security")
 register_mock("cloudsubscribe.utils")
 register_mock("cloudsubscribe.utils.cache")
 register_mock("cloudsubscribe.utils.cloudflare")
@@ -31,14 +32,14 @@ project_root = os.path.dirname(current_dir)
 plugins_v2_path = os.path.join(project_root, "plugins.v2")
 
 # 加载 hdhaven client
-hdhaven_client_path = os.path.join(plugins_v2_path, "cloudsubscribe/search/hdhaven/client.py")
-spec_h = importlib.util.spec_from_file_location("cloudsubscribe.search.hdhaven.client", hdhaven_client_path)
+hdhaven_client_path = os.path.join(plugins_v2_path, "cloudsubscribe/search/hdhaven/web/client.py")
+spec_h = importlib.util.spec_from_file_location("cloudsubscribe.search.hdhaven.web.client", hdhaven_client_path)
 mod_h = importlib.util.module_from_spec(spec_h)
-mod_h.__package__ = "cloudsubscribe.search.hdhaven"
-sys.modules["cloudsubscribe.search.hdhaven.client"] = mod_h
+mod_h.__package__ = "cloudsubscribe.search.hdhaven.web"
+sys.modules["cloudsubscribe.search.hdhaven.web.client"] = mod_h
 spec_h.loader.exec_module(mod_h)
 HDHavenClient = mod_h.HDHavenClient
-HDHavenError = mod_h.HDHavenError
+HDHavenWebError = mod_h.HDHavenWebError
 
 # 加载 checkin service
 checkin_service_path = os.path.join(plugins_v2_path, "cloudsubscribe/core/services/checkin.py")
@@ -109,7 +110,7 @@ class TestHDHavenClientCheckin(unittest.TestCase):
         with patch.object(
                 self.client,
                 "request",
-                side_effect=HDHavenError("今日已签到", status_code=400),
+                side_effect=HDHavenWebError("今日已签到", status_code=400),
         ):
             res = self.client.checkin(mode="normal")
             self.assertTrue(res["success"])

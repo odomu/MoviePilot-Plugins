@@ -15,6 +15,7 @@ from fastapi import Request
 from .page import clear_ui_options_cache
 from .. import CloudDriveCapability, OwnerDelegator, SearchCapability
 from ...utils.cache import create_platform_ttl_cache
+from ...utils.http_client import normalize_service_url
 
 _ACCOUNT_INFO_CACHE = create_platform_ttl_cache(
     "account:info", maxsize=16, ttl=5 * 60
@@ -27,6 +28,16 @@ _HDHIVE_OAUTH_PENDING = create_platform_ttl_cache(
     "hdhive:oauth_pending", maxsize=16, ttl=10 * 60
 )
 _HDHIVE_OAUTH_LOCK = RLock()
+_HDHAVEN_OAUTH_PENDING = create_platform_ttl_cache(
+    "hdhaven:oauth_pending", maxsize=16, ttl=10 * 60
+)
+_HDHAVEN_OAUTH_LOCK = RLock()
+_HDHAVEN_DEFAULT_SCOPE = "account:read checkin:write resources:read resources:unlock"
+_HDHAVEN_ALLOWED_SCOPES = frozenset({
+    "account:read", "checkin:write", "resources:read", "resources:unlock",
+    "resources:write", "resources:delete", "resources:check",
+    "notifications:read", "notifications:write",
+})
 
 
 class AccountApi(OwnerDelegator):
@@ -476,6 +487,173 @@ class AccountApi(OwnerDelegator):
                 },
             }
         except HDHiveOpenAPIError as error:
+            return {
+                "success": False,
+                "message": f"[{error.code}] {error.message} {error.description}".strip(),
+            }
+        except Exception as error:
+            return {"success": False, "message": str(error)}
+        finally:
+            if client:
+                client.close()
+
+    def _hdhaven_oauth_values(
+            self, payload: Dict[str, Any]
+    ) -> Tuple[str, str, str, str]:
+        """校验 HDHaven OAuth 发起与换取 Token 共用的参数。"""
+        client_id = str(payload.get("client_id") or "").strip()
+        redirect_uri = str(payload.get("redirect_uri") or "").strip()
+        if not client_id:
+            raise ValueError("请填写 HDHaven OpenAPI 应用编号 (Client ID)")
+        parsed = urlparse(redirect_uri)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.fragment:
+            raise ValueError("OAuth Redirect URI 必须是无 fragment 的完整 HTTP/HTTPS 地址")
+        raw_base_url = (
+            str(payload.get("base_url") or "").strip()
+            or str(self._search_runtime_value(
+                "_hdhaven_base_url", "https://hdhaven.com"
+            ) or "").strip()
+            or "https://hdhaven.com"
+        )
+        base_url = normalize_service_url(raw_base_url) or "https://hdhaven.com"
+        requested = [
+            value for value in str(
+                payload.get("scope") or _HDHAVEN_DEFAULT_SCOPE
+            ).replace(",", " ").split()
+            if value in _HDHAVEN_ALLOWED_SCOPES
+        ]
+        scopes = list(dict.fromkeys(requested)) or _HDHAVEN_DEFAULT_SCOPE.split()
+        return client_id, redirect_uri, " ".join(scopes), base_url
+
+    def api_vue_hdhaven_oauth_start(self, payload: Dict[str, Any]) -> dict:
+        """生成带服务端 state 与 PKCE 记录的 HDHaven OpenAPI 授权链接。"""
+        from ...search.hdhaven import HDHavenOpenAPIClient, create_pkce_pair
+
+        try:
+            payload = dict(payload or {})
+            client_id, redirect_uri, scope, base_url = self._hdhaven_oauth_values(payload)
+            state = secrets.token_urlsafe(32)
+            code_verifier, code_challenge = create_pkce_pair()
+            client = HDHavenOpenAPIClient(
+                app_key="",
+                client_id=client_id,
+                base_url=base_url,
+                proxy=self._search_proxy,
+                request_interval=self._search_runtime_value(
+                    "_hdhaven_request_interval", 2.0
+                ),
+            )
+            try:
+                authorize_url = client.build_authorize_url(
+                    redirect_uri=redirect_uri,
+                    scope=scope,
+                    state=state,
+                    code_challenge=code_challenge,
+                )
+            finally:
+                client.close()
+            with _HDHAVEN_OAUTH_LOCK:
+                _HDHAVEN_OAUTH_PENDING.set(state, {
+                    "client_id": client_id,
+                    "redirect_uri": redirect_uri,
+                    "base_url": base_url,
+                    "scope": scope,
+                    "code_verifier": code_verifier,
+                })
+            return {
+                "success": True,
+                "message": "HDHaven 授权页已准备，请在 10 分钟内完成授权",
+                "data": {
+                    "authorize_url": authorize_url,
+                    "state": state,
+                    "expires_in": 600,
+                },
+            }
+        except Exception as error:
+            return {"success": False, "message": str(error)}
+
+    def api_vue_hdhaven_oauth_exchange(self, payload: Dict[str, Any]) -> dict:
+        """校验 OAuth state，使用授权码与 PKCE 换 Token 并返回用户摘要。"""
+        from ...search.hdhaven import HDHavenOpenAPIClient, HDHavenOpenAPIError
+
+        client = None
+        try:
+            payload = dict(payload or {})
+            client_id, redirect_uri, _scope, base_url = self._hdhaven_oauth_values(payload)
+            app_key = str(
+                payload.get("app_key") or payload.get("api_key") or ""
+            ).strip()
+            if not app_key:
+                raise ValueError("请填写 HDHaven OpenAPI 应用凭证 (App Key)")
+
+            code = str(payload.get("code") or "").strip()
+            state = str(payload.get("state") or "").strip()
+            callback = str(payload.get("callback") or "").strip()
+            if callback:
+                parsed_callback = urlparse(callback)
+                query = (
+                    parsed_callback.query
+                    if parsed_callback.scheme
+                    else callback.lstrip("?")
+                )
+                values = parse_qs(query, keep_blank_values=True)
+                code = str((values.get("code") or [code])[0] or "").strip()
+                state = str((values.get("state") or [state])[0] or "").strip()
+                error_value = str((values.get("error") or [""])[0] or "").strip()
+                if not code and error_value:
+                    raise ValueError(f"HDHaven 授权未完成：{error_value}")
+            if not code or not state:
+                raise ValueError("请粘贴包含 code 和 state 的完整回调 URL")
+
+            with _HDHAVEN_OAUTH_LOCK:
+                pending = _HDHAVEN_OAUTH_PENDING.get(state)
+            if not pending:
+                raise ValueError("授权 state 已失效，请重新打开授权页")
+            if (
+                    pending.get("client_id") != client_id
+                    or pending.get("redirect_uri") != redirect_uri
+                    or pending.get("base_url") != base_url
+            ):
+                raise ValueError("授权回调与发起授权时的应用配置不一致")
+
+            client = HDHavenOpenAPIClient(
+                app_key=app_key,
+                client_id=client_id,
+                base_url=base_url,
+                proxy=self._search_proxy,
+                request_interval=self._search_runtime_value(
+                    "_hdhaven_request_interval", 2.0
+                ),
+            )
+            token_data = client.exchange_code(
+                code,
+                redirect_uri,
+                code_verifier=str(pending.get("code_verifier") or ""),
+            )
+            warning = ""
+            user = {}
+            try:
+                user = client.get_me()
+            except HDHavenOpenAPIError as error:
+                warning = (
+                    f"Token 已获取，但读取授权用户失败："
+                    f"[{error.code}] {error.message}"
+                )
+            with _HDHAVEN_OAUTH_LOCK:
+                _HDHAVEN_OAUTH_PENDING.delete(state)
+            return {
+                "success": True,
+                "message": "HDHaven OpenAPI 用户授权成功",
+                "data": {
+                    "access_token": client.access_token,
+                    "token_type": token_data.get("token_type") or "Bearer",
+                    "scope": token_data.get("scope") or pending.get("scope") or "",
+                    "user_number": token_data.get("user_number") or client.user_number,
+                    "user": user,
+                    "warning": warning,
+                },
+            }
+        except HDHavenOpenAPIError as error:
             return {
                 "success": False,
                 "message": f"[{error.code}] {error.message} {error.description}".strip(),

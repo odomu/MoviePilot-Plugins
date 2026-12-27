@@ -200,9 +200,11 @@ function providerConfigured(provider) {
     }
   }
   if (provider.key === "hdhaven") {
-    const key = String(props.config.hdhaven_app_key || "").trim()
-    const token = String(props.config.hdhaven_access_token || "").trim()
-    if (key || token) return Boolean(key && token)
+    if (String(props.config.hdhaven_query_mode || "api") === "api") {
+      return Boolean(
+        String(props.config.hdhaven_api_key || "").trim() && String(props.config.hdhaven_access_token || "").trim(),
+      )
+    }
     return Boolean(
       String(props.config.hdhaven_username || "").trim() && String(props.config.hdhaven_password || "").trim(),
     )

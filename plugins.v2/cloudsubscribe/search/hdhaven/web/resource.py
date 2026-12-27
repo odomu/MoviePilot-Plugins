@@ -9,10 +9,10 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 from app.log import logger
 from app.utils.string import StringUtils
 
-from ...utils import MediaFileParser
-from ...utils.cache import create_platform_ttl_cache
-from ..types import normalize_resource_type, resource_type_from_url
-from .client import HDHavenClient, HDHavenError
+from ....utils import MediaFileParser
+from ....utils.cache import create_platform_ttl_cache
+from ...types import normalize_resource_type, resource_type_from_url
+from .client import HDHavenClient, HDHavenWebError
 
 
 def decode_embedded_text(value: Any) -> str:
@@ -124,7 +124,7 @@ class _UnlockLimiter:
             if cooldown_remaining:
                 remaining = cooldown_remaining()
                 if remaining > 0:
-                    raise HDHavenError(
+                    raise HDHavenWebError(
                         f"HDHaven 处于风控冷却期，跳过解锁（剩余 {int(remaining + 0.999)} 秒）",
                         code="rate_limited",
                     )
@@ -207,13 +207,9 @@ class HDHavenResourceService:
 
         # 调用影视关联资源接口：GET /api/resources/{type}/{tmdb_id}
         try:
-            if self.client.openapi:
-                resp = self.client.open_request(
-                    "GET", "resources",
-                    params={"type": normalized_type, "tmdb_id": str(int(tmdb_id)), "page_size": 50},
-                )
-            else:
-                resp = self.client.request("GET", f"/api/resources/{normalized_type}/{int(tmdb_id)}")
+            resp = self.client.request(
+                "GET", f"/api/resources/{normalized_type}/{int(tmdb_id)}"
+            )
             if resp.status_code == 200:
                 data = resp.json()
                 if isinstance(data, dict):
@@ -223,12 +219,12 @@ class HDHavenResourceService:
                     elif isinstance(d, dict):
                         raw_list = d.get("items") or d.get("resources") or []
             elif resp.status_code >= 400:
-                raise HDHavenError(
+                raise HDHavenWebError(
                     f"HDHaven 影视关联资源接口返回 HTTP {resp.status_code}",
                     code="resource_query_failed",
                     status_code=resp.status_code,
                 )
-        except HDHavenError:
+        except HDHavenWebError:
             # 交给搜索编排层统一记录失败原因，避免 403/登录失效被误当成“0 条结果”。
             raise
         except Exception as err:
@@ -238,21 +234,6 @@ class HDHavenResourceService:
         for item in raw_list:
             if not isinstance(item, dict):
                 continue
-            if self.client.openapi:
-                if (
-                        str(item.get("tmdb_id")) != str(tmdb_id)
-                        or item.get("media_type") != normalized_type
-                        or not item.get("slug") or item.get("validate_status") == "invalid"
-                        or type(item.get("unlock_points")) is not int or item["unlock_points"] < 0
-                ):
-                    continue
-                item = {
-                    **item,
-                    "title": item.get("title") or item.get("media_title"),
-                    "resolution": " ".join(item.get("video_resolution") or []),
-                    "quality": " ".join(item.get("source") or []),
-                    "unlock_points": 0 if item.get("is_unlocked") is True else item["unlock_points"],
-                }
             pan_type = str(item.get("pan_type") or item.get("storage") or item.get("type") or "").lower()
             std_pan = normalize_resource_type(pan_type)
             if enabled_pan_types and std_pan not in enabled_pan_types:
@@ -309,7 +290,7 @@ class HDHavenResourceService:
                 "is_unlocked": is_unlocked,
                 "is_free": is_free,
                 "can_preview": True,
-                "supports_file_preview": not self.client.openapi,
+                "supports_file_preview": True,
                 "download_url": download_url,
                 "episode_range": episode_range,
                 "provider_data": {
@@ -339,7 +320,7 @@ class HDHavenResourceService:
                 logger.debug(f"HDHaven 磁力查询返回 HTTP {resp.status_code}")
                 return []
             data = resp.json()
-        except HDHavenError as err:
+        except HDHavenWebError as err:
             if getattr(err, "code", "") in {"rate_limited", "cancelled"}:
                 raise
             logger.warning(f"HDHaven 磁力查询失败：{err}")
@@ -406,9 +387,6 @@ class HDHavenResourceService:
         return results
 
     def get_file_preview(self, slug: str) -> Dict[str, Any]:
-        if self.client.openapi:
-            # 官方详情不提供文件树，沿用集数范围校验，不为预览解锁。
-            return {"files": [], "file_count": 0}
         cached = self._preview_cache.get(slug)
         if isinstance(cached, dict):
             return copy.deepcopy(cached)
@@ -425,18 +403,18 @@ class HDHavenResourceService:
             )
             resp = self.client.request("GET", f"/api/resources/{uuid_str}")
             if resp.status_code != 200:
-                raise HDHavenError(
+                raise HDHavenWebError(
                     f"资源预览接口异常（HTTP {resp.status_code}）：{resp.text[:200]}",
                     status_code=resp.status_code,
                 )
             try:
                 payload = resp.json() or {}
             except Exception as err:
-                raise HDHavenError(f"资源预览接口响应非有效 JSON：{err}", status_code=resp.status_code) from err
+                raise HDHavenWebError(f"资源预览接口响应非有效 JSON：{err}", status_code=resp.status_code) from err
 
             if not payload.get("success"):
                 msg = payload.get("message") or "获取预览文件失败"
-                raise HDHavenError(f"资源预览失败：{msg}", status_code=resp.status_code)
+                raise HDHavenWebError(f"资源预览失败：{msg}", status_code=resp.status_code)
 
             data = payload.get("data") or {}
             raw_files = data.get("files") or []
@@ -619,30 +597,28 @@ class HDHavenResourceService:
                     f"{clean[:8]}-{clean[8:12]}-{clean[12:16]}-{clean[16:20]}-{clean[20:]}"
                     if len(clean) == 32 else str(slug or "").strip()
                 )
-                if self.client.openapi:
-                    resp = self.client.unlock_openapi(str(slug), point_cost if budget else 0)
-                else:
-                    resp = self.client.request("POST", "/api/resources/unlock", json_data={"slug": uuid_str})
+                resp = self.client.request(
+                    "POST", "/api/resources/unlock", json_data={"slug": uuid_str}
+                )
                 if resp.status_code not in (200, 201):
-                    raise HDHavenError(
+                    raise HDHavenWebError(
                         f"资源解锁接口异常（HTTP {resp.status_code}）：{resp.text[:200]}",
                         status_code=resp.status_code,
                     )
                 payload = resp.json() or {}
                 if not payload.get("success"):
                     msg = payload.get("message") or "解锁资源失败"
-                    raise HDHavenError(f"资源解锁失败：{msg}", status_code=resp.status_code)
+                    raise HDHavenWebError(f"资源解锁失败：{msg}", status_code=resp.status_code)
                 data = payload.get("data") or {}
                 raw_url = str(data.get("url") or data.get("share_url") or "").strip()
                 code = str(data.get("access_code") or data.get("code") or data.get("pwd") or "").strip()
                 share_url = normalize_share_url(raw_url, resource_type, code) if raw_url else ""
             except Exception as err:
-                raise HDHavenError(f"HDHaven 解锁资源异常：{err}") from err
+                raise HDHavenWebError(f"HDHaven 解锁资源异常：{err}") from err
 
             self._unlock_limiter.record()
             if budget and share_url:
-                already_owned = self.client.openapi and data.get("already_owned") is True
-                budget.record_result(slug, share_url, 0 if already_owned else point_cost)
+                budget.record_result(slug, share_url, point_cost)
 
             return {
                 "url": share_url,

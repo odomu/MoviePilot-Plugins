@@ -254,7 +254,7 @@ class UIConfig:
         if not key or key in defaults:
             return
         ftype = getattr(field, "type", "text")
-        if ftype in ("account", "test-source", "hdhive-oauth"):
+        if ftype in ("account", "test-source", "hdhive-oauth", "hdhaven-oauth"):
             return
 
         if getattr(field, "default", None) is not None:

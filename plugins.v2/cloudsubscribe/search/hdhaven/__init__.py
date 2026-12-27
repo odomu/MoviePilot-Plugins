@@ -1,16 +1,27 @@
 """HDHaven 搜索与转存集成包。"""
 
-from .client import HDHavenClient, HDHavenError
+from .open import (
+    HDHavenOpenAPIClient,
+    HDHavenOpenAPIError,
+    create_pkce_pair,
+)
 from .provider import create_hdhaven_provider
-from .resource import HDHavenResourceService
-from .security import HDHavenTurnstile
 from .service import HDHavenSearchService
+from .web import (
+    HDHavenClient,
+    HDHavenResourceService,
+    HDHavenTurnstile,
+    HDHavenWebError,
+)
 
 __all__ = [
     "HDHavenClient",
-    "HDHavenError",
+    "HDHavenWebError",
+    "HDHavenOpenAPIClient",
+    "HDHavenOpenAPIError",
     "HDHavenResourceService",
     "HDHavenSearchService",
     "HDHavenTurnstile",
     "create_hdhaven_provider",
+    "create_pkce_pair",
 ]

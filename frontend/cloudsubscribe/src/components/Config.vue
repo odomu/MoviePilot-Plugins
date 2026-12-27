@@ -186,6 +186,7 @@
                   :testing-proxy="testingProxy"
                   :testing-auto-subscribe-proxy="testingAutoSubscribeProxy"
                   :hdhive-oauth-action="hdhiveOauthAction"
+                  :hdhaven-oauth-action="hdhavenOauthAction"
                   :proxy-port-status="proxyPortStatus"
                   @scan="openQrCode"
                   @browse-directory="openDirectoryPicker"
@@ -198,6 +199,8 @@
                   @refresh-account="refreshAccount"
                   @hdhive-oauth-start="startHdhiveOAuth"
                   @hdhive-oauth-exchange="exchangeHdhiveOAuth"
+                  @hdhaven-oauth-start="startHdhavenOAuth"
+                  @hdhaven-oauth-exchange="exchangeHdhavenOAuth"
                   @checkin-result="handleCheckinResult"
                   @copy-text="copyText"
                   @load-options="loadDynamicOptions"
@@ -1527,6 +1530,7 @@ async function save() {
   try {
     const payload = JSON.parse(JSON.stringify(config))
     delete payload.hdhive_oauth_callback
+    delete payload.hdhaven_oauth_callback
     const response = await pluginApi.config.save(payload)
     if (response.success === false) {
       throw new Error(response.message || "保存配置失败")
@@ -1577,6 +1581,10 @@ function hdhiveOAuthPayload() {
 
 async function startHdhiveOAuth() {
   if (hdhiveOauthAction.value) return
+  if (!String(config.hdhive_client_id || "").trim() || !String(config.hdhive_redirect_uri || "").trim()) {
+    notify("请先填写 HDHive Client ID 和 OAuth Redirect URI", "warning")
+    return
+  }
   const oauthPopup = window.open("about:blank", "hdhive-openapi-oauth", "width=560,height=760,noopener=no")
   hdhiveOauthAction.value = "start"
   try {
@@ -1603,6 +1611,15 @@ async function startHdhiveOAuth() {
 
 async function exchangeHdhiveOAuth(callbackData = {}) {
   if (hdhiveOauthAction.value) return
+  if (
+    !String(config.hdhive_client_id || "").trim() ||
+    !String(config.hdhive_redirect_uri || "").trim() ||
+    !String(config.hdhive_api_key || "").trim() ||
+    !String(config.hdhive_oauth_callback || callbackData.code || "").trim()
+  ) {
+    notify("请先填写 HDHive 应用 Secret、Client ID、OAuth Redirect URI 和回调 URL", "warning")
+    return
+  }
   hdhiveOauthAction.value = "exchange"
   try {
     const response = await pluginApi.config.hdhiveOAuthExchange({
@@ -1627,6 +1644,84 @@ async function exchangeHdhiveOAuth(callbackData = {}) {
     notify(`完成 HDHive 授权失败：${error.message || error}`, "error")
   } finally {
     hdhiveOauthAction.value = ""
+  }
+}
+
+let hdhavenOauthWindow = null
+const hdhavenOauthAction = ref("")
+
+function hdhavenOAuthPayload() {
+  return {
+    client_id: String(config.hdhaven_client_id || "").trim(),
+    app_key: String(config.hdhaven_api_key || "").trim(),
+    redirect_uri: String(config.hdhaven_redirect_uri || "").trim(),
+    base_url: String(config.hdhaven_base_url || "https://hdhaven.com").trim() || "https://hdhaven.com",
+    scope: "account:read checkin:write resources:read resources:unlock",
+  }
+}
+
+async function startHdhavenOAuth() {
+  if (hdhavenOauthAction.value) return
+  if (!String(config.hdhaven_client_id || "").trim() || !String(config.hdhaven_redirect_uri || "").trim()) {
+    notify("请先填写 HDHaven 应用编号和 OAuth Redirect URI", "warning")
+    return
+  }
+  const oauthPopup = window.open("about:blank", "hdhaven-openapi-oauth", "width=560,height=760,noopener=no")
+  hdhavenOauthAction.value = "start"
+  try {
+    const response = await pluginApi.config.hdhavenOAuthStart(hdhavenOAuthPayload())
+    if (response.success === false) {
+      throw new Error(response.message || "生成 HDHaven 授权链接失败")
+    }
+    const data = response.data?.data || response.data || {}
+    if (!data.authorize_url) throw new Error("HDHaven 授权链接为空")
+    if (oauthPopup) {
+      oauthPopup.location.href = data.authorize_url
+      hdhavenOauthWindow = oauthPopup
+    } else {
+      window.open(data.authorize_url, "_blank", "noopener,noreferrer")
+    }
+    notify(response.message || "HDHaven 授权页已打开")
+  } catch (error) {
+    if (oauthPopup && !oauthPopup.closed) oauthPopup.close()
+    notify(`发起 HDHaven 授权失败：${error.message || error}`, "error")
+  } finally {
+    hdhavenOauthAction.value = ""
+  }
+}
+
+async function exchangeHdhavenOAuth(callbackData = {}) {
+  if (hdhavenOauthAction.value) return
+  if (
+    !String(config.hdhaven_client_id || "").trim() ||
+    !String(config.hdhaven_redirect_uri || "").trim() ||
+    !String(config.hdhaven_api_key || "").trim() ||
+    !String(config.hdhaven_oauth_callback || callbackData.code || "").trim()
+  ) {
+    notify("请先填写 HDHaven 应用凭证、应用编号、OAuth Redirect URI 和回调 URL", "warning")
+    return
+  }
+  hdhavenOauthAction.value = "exchange"
+  try {
+    const response = await pluginApi.config.hdhavenOAuthExchange({
+      ...hdhavenOAuthPayload(),
+      callback: String(config.hdhaven_oauth_callback || "").trim(),
+      code: String(callbackData.code || "").trim(),
+      state: String(callbackData.state || "").trim(),
+    })
+    if (response.success === false) {
+      throw new Error(response.message || "HDHaven 用户授权失败")
+    }
+    const data = response.data?.data || response.data || {}
+    config.hdhaven_access_token = data.access_token || ""
+    config.hdhaven_oauth_callback = ""
+    if (hdhavenOauthWindow && !hdhavenOauthWindow.closed) hdhavenOauthWindow.close()
+    hdhavenOauthWindow = null
+    notify(data.warning || "HDHaven OpenAPI 授权成功，请保存配置使 Token 生效", data.warning ? "warning" : "success")
+  } catch (error) {
+    notify(`完成 HDHaven 授权失败：${error.message || error}`, "error")
+  } finally {
+    hdhavenOauthAction.value = ""
   }
 }
 
@@ -1792,6 +1887,7 @@ watch(activeTab, (tab) => {
 onBeforeUnmount(() => {
   window.removeEventListener("message", handleHdhiveOAuthMessage)
   if (hdhiveOauthWindow && !hdhiveOauthWindow.closed) hdhiveOauthWindow.close()
+  if (hdhavenOauthWindow && !hdhavenOauthWindow.closed) hdhavenOauthWindow.close()
 })
 
 watch(

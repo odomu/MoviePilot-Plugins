@@ -206,48 +206,43 @@
                       @click="emit('test-auto-subscribe', field.provider)">
                       {{ field.label }}
                     </v-btn>
-                    <div v-else-if="field.type === 'hdhive-oauth'" class="hdhive-oauth-panel">
-                      <div class="d-flex align-center flex-wrap ga-2 mb-2">
+                    <div v-else-if="field.type === 'hdhive-oauth'" class="oauth-summary">
+                      <div class="d-flex align-center flex-wrap ga-2 min-w-0">
                         <v-chip
                           size="small"
                           variant="tonal"
                           :color="config.hdhive_access_token ? 'success' : 'warning'">
-                          {{ config.hdhive_access_token ? "已获取用户 Token" : "尚未完成用户授权" }}
+                          {{ config.hdhive_access_token ? "已授权" : "未授权" }}
                         </v-chip>
-                        <span class="text-caption text-medium-emphasis">授权范围：query unlock write</span>
+                        <span class="text-caption text-medium-emphasis">HDHive OpenAPI 用户授权</span>
                       </div>
-                      <v-text-field
-                        v-if="config.hdhive_response_mode !== 'postmessage'"
-                        v-model="config.hdhive_oauth_callback"
-                        label="授权完成后的完整回调 URL"
-                        hint="请粘贴同时包含 code 和 state 的完整地址；插件会校验 state 后在服务端换取 Token。"
-                        persistent-hint
-                        clearable
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                        class="mb-2" />
-                      <div class="d-flex flex-wrap ga-2">
-                        <v-btn
-                          color="primary"
+                      <v-btn
+                        size="small"
+                        color="primary"
+                        variant="tonal"
+                        prepend-icon="mdi-shield-key-outline"
+                        @click="hdhiveOAuthDialogOpen = true">
+                        配置授权
+                      </v-btn>
+                    </div>
+                    <div v-else-if="field.type === 'hdhaven-oauth'" class="oauth-summary">
+                      <div class="d-flex align-center flex-wrap ga-2 min-w-0">
+                        <v-chip
+                          size="small"
                           variant="tonal"
-                          prepend-icon="mdi-open-in-new"
-                          :loading="hdhiveOauthAction === 'start'"
-                          :disabled="Boolean(hdhiveOauthAction) && hdhiveOauthAction !== 'start'"
-                          @click="emit('hdhive-oauth-start')">
-                          打开 HDHive 授权页
-                        </v-btn>
-                        <v-btn
-                          v-if="config.hdhive_response_mode !== 'postmessage'"
-                          color="success"
-                          variant="tonal"
-                          prepend-icon="mdi-shield-check-outline"
-                          :loading="hdhiveOauthAction === 'exchange'"
-                          :disabled="Boolean(hdhiveOauthAction) || !String(config.hdhive_oauth_callback || '').trim()"
-                          @click="emit('hdhive-oauth-exchange')">
-                          校验回调并完成授权
-                        </v-btn>
+                          :color="config.hdhaven_access_token ? 'success' : 'warning'">
+                          {{ config.hdhaven_access_token ? "已授权" : "未授权" }}
+                        </v-chip>
+                        <span class="text-caption text-medium-emphasis">HDHaven OpenAPI 用户授权</span>
                       </div>
+                      <v-btn
+                        size="small"
+                        color="primary"
+                        variant="tonal"
+                        prepend-icon="mdi-shield-key-outline"
+                        @click="hdhavenOAuthDialogOpen = true">
+                        配置授权
+                      </v-btn>
                     </div>
                     <CheckinTimeline
                       v-else-if="field.type === 'checkin-timeline'"
@@ -565,6 +560,32 @@
         </div>
       </transition>
     </div>
+    <OAuthAuthorizeDialog
+      v-model="hdhiveOAuthDialogOpen"
+      provider-name="HDHive"
+      scope="query unlock write"
+      :access-token="config.hdhive_access_token || ''"
+      :callback="config.hdhive_oauth_callback || ''"
+      :show-callback="config.hdhive_response_mode !== 'postmessage'"
+      :action="hdhiveOauthAction"
+      :start-ready="oauthStartReady('hdhive')"
+      :exchange-ready="oauthExchangeReady('hdhive', 'hdhive_api_key')"
+      @update:callback="config.hdhive_oauth_callback = $event"
+      @start="emit('hdhive-oauth-start')"
+      @exchange="emit('hdhive-oauth-exchange')" />
+    <OAuthAuthorizeDialog
+      v-model="hdhavenOAuthDialogOpen"
+      provider-name="HDHaven"
+      scope="account:read checkin:write resources:read resources:unlock"
+      :access-token="config.hdhaven_access_token || ''"
+      :callback="config.hdhaven_oauth_callback || ''"
+      :show-callback="true"
+      :action="hdhavenOauthAction"
+      :start-ready="oauthStartReady('hdhaven')"
+      :exchange-ready="oauthExchangeReady('hdhaven', 'hdhaven_api_key')"
+      @update:callback="config.hdhaven_oauth_callback = $event"
+      @start="emit('hdhaven-oauth-start')"
+      @exchange="emit('hdhaven-oauth-exchange')" />
     <ConfirmDialog
       v-model="resetDialogVisible"
       :title="`确认恢复【${currentSubtabTitle}】默认值？`"
@@ -599,6 +620,7 @@ import CheckinTimeline from "./CheckinTimeline.vue"
 import RegionMediaMapField from "./RegionMediaMapField.vue"
 import MultiSelectDialogField from "./MultiSelectDialogField.vue"
 import ConfirmDialog from "../dialogs/ConfirmDialog.vue"
+import OAuthAuthorizeDialog from "./OAuthAuthorizeDialog.vue"
 
 const props = defineProps({
   section: { type: Object, required: true },
@@ -611,6 +633,7 @@ const props = defineProps({
   testingProxy: { type: Boolean, default: false },
   testingAutoSubscribeProxy: { type: Boolean, default: false },
   hdhiveOauthAction: { type: String, default: "" },
+  hdhavenOauthAction: { type: String, default: "" },
   proxyPortStatus: { type: Object, default: () => ({}) },
 })
 
@@ -676,6 +699,8 @@ const emit = defineEmits([
   "refresh-account",
   "hdhive-oauth-start",
   "hdhive-oauth-exchange",
+  "hdhaven-oauth-start",
+  "hdhaven-oauth-exchange",
   "checkin-result",
   "copy-text",
   "load-options",
@@ -684,8 +709,20 @@ const emit = defineEmits([
 ])
 const hasText = (value) => Boolean(String(value || "").trim())
 
+function oauthStartReady(prefix) {
+  return hasText(props.config[`${prefix}_client_id`]) && hasText(props.config[`${prefix}_redirect_uri`])
+}
+
+function oauthExchangeReady(prefix, appKeyField) {
+  return (
+    oauthStartReady(prefix) && hasText(props.config[appKeyField]) && hasText(props.config[`${prefix}_oauth_callback`])
+  )
+}
+
 const resetDialogVisible = ref(false)
 const rebuildDialogVisible = ref(false)
+const hdhiveOAuthDialogOpen = ref(false)
+const hdhavenOAuthDialogOpen = ref(false)
 const pendingRebuild = ref(null)
 
 function requestRebuild(field) {
@@ -715,7 +752,9 @@ const canResetCurrentSubtab = computed(() => {
   if (!activeSubtab.value) return false
   if (isSearchSection.value && activeSubtab.value === "common") return false
   return visibleGroups.value.some((g) =>
-    (g.fields || []).some((f) => f.key && !["account", "test-source", "hdhive-oauth"].includes(f.type)),
+    (g.fields || []).some(
+      (f) => f.key && !["account", "test-source", "hdhive-oauth", "hdhaven-oauth"].includes(f.type),
+    ),
   )
 })
 
@@ -728,7 +767,7 @@ function executeResetSubtab() {
   const fieldsToReset = []
   visibleGroups.value.forEach((group) => {
     ;(group.fields || []).forEach((field) => {
-      if (field.key && !["account", "test-source", "hdhive-oauth"].includes(field.type)) {
+      if (field.key && !["account", "test-source", "hdhive-oauth", "hdhaven-oauth"].includes(field.type)) {
         fieldsToReset.push(field)
       }
     })
@@ -1557,8 +1596,13 @@ function mediaLibraryWebhookUrl(field, serverName) {
   padding-inline: 4px;
 }
 
-.hdhive-oauth-panel {
-  padding: 12px;
+.oauth-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 12px;
   border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
   border-radius: 8px;
   background: rgba(var(--v-theme-primary), 0.035);

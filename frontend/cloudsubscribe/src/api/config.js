@@ -28,5 +28,11 @@ export function createConfigApi(client) {
     hdhiveOAuthExchange(payload) {
       return client.post("hdhive/oauth/exchange", payload)
     },
+    hdhavenOAuthStart(payload) {
+      return client.post("hdhaven/oauth/start", payload)
+    },
+    hdhavenOAuthExchange(payload) {
+      return client.post("hdhaven/oauth/exchange", payload)
+    },
   }
 }
