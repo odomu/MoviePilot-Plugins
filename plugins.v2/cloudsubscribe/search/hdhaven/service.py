@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional
 from app.log import logger
 from app.schemas.types import MediaType
 
-from .client import HDHavenClient, HDHavenError
+from .client import HDHavenClient, HDHavenError, account_key
 from .resource import (
     HDHavenResourceService,
     normalize_share_url,
@@ -34,9 +34,14 @@ class HDHavenSearchService(OwnerDelegator):
 
     def __init__(self, owner: Any):
         super().__init__(owner)
+        identity = account_key(
+            getattr(owner, "_hdhaven_username", "") or "",
+            getattr(owner, "_hdhaven_app_key", "") or "",
+            getattr(owner, "_hdhaven_access_token", "") or "",
+        )
         unlocked_cache = create_platform_ttl_cache(
             "search:hdhaven_unlocked_urls",
-            str(getattr(owner, "_hdhaven_username", "") or "default").casefold(),
+            identity.casefold(),
             maxsize=256,
             ttl=30 * 60,
         )
@@ -53,6 +58,8 @@ class HDHavenSearchService(OwnerDelegator):
 
     @property
     def available(self) -> bool:
+        if self._hdhaven_app_key or self._hdhaven_access_token:
+            return bool(self._hdhaven_app_key and self._hdhaven_access_token)
         return bool(self._hdhaven_username and self._hdhaven_password)
 
     @property
@@ -76,7 +83,8 @@ class HDHavenSearchService(OwnerDelegator):
     @property
     def cache_context(self) -> Dict[str, Any]:
         return {
-            "version": 2,
+            "version": 3,
+            "account": self.get_client().account_key,
             "base_url": str(getattr(self, "_hdhaven_base_url", "") or ""),
             "magnet_enabled": bool(getattr(self, "_hdhaven_magnet_enabled", False)),
             "resource_types": sorted(self.resource_types),
@@ -90,12 +98,16 @@ class HDHavenSearchService(OwnerDelegator):
                     or self._client.base_url != base_url
                     or self._client.username != self._hdhaven_username
                     or self._client.password != self._hdhaven_password
+                    or self._client.app_key != self._hdhaven_app_key
+                    or self._client.access_token != self._hdhaven_access_token
                     or self._client.proxy != self._search_proxy
             ):
                 if self._client:
                     self._client.close()
                 client = HDHavenClient(
                     base_url=base_url,
+                    app_key=self._hdhaven_app_key,
+                    access_token=self._hdhaven_access_token,
                     username=self._hdhaven_username,
                     password=self._hdhaven_password,
                     proxy=self._search_proxy,
@@ -151,7 +163,7 @@ class HDHavenSearchService(OwnerDelegator):
         pan_targets = None if resource_list_mode else [
             t for t in self.resource_types if t in SUPPORTED_CLOUD_TYPES
         ]
-        query_magnets = bool(self._hdhaven_magnet_enabled and (
+        query_magnets = bool(not client.openapi and self._hdhaven_magnet_enabled and (
                 resource_list_mode or "magnet" in self.resource_types
                 or not self.resource_types
         ))
@@ -175,6 +187,8 @@ class HDHavenSearchService(OwnerDelegator):
                     media_type=type_str,
                 ))
         except HDHavenError as error:
+            if resource_list_mode:
+                raise
             message = f"{search_prefix} HDHaven 查询失败：{error}"
             if getattr(error, "code", "") in {"rate_limited", "cancelled"}:
                 logger.debug(message)
@@ -190,7 +204,9 @@ class HDHavenSearchService(OwnerDelegator):
         for item in results:
             if not resource_list_mode and item.get("need_unlock") and not self._hdhaven_auto_unlock:
                 continue
-            if not resource_list_mode and not item.get("url") and not item.get("need_unlock"):
+            if not resource_list_mode and not (
+                    item.get("url") or item.get("need_unlock") or item.get("need_access")
+            ):
                 continue
             if (
                     not resource_list_mode
@@ -331,6 +347,8 @@ class HDHavenSearchService(OwnerDelegator):
         target_episodes = resource.get("target_episodes") or []
         media_type = resource.get("media_type") or "tv"
         point_cost = int(resource.get("unlock_points") or resource.get("point_cost") or 0)
+        if self.get_client().openapi and point_cost > 0 and not self._hdhaven_auto_unlock:
+            return ""
         subscribe_id = resource.get("subscribe_id")
         episode_range = resource.get("episode_range") or ""
         raw_item = resource.get("raw_item") or {}
@@ -403,7 +421,7 @@ class HDHavenSearchService(OwnerDelegator):
         if url and resource_type and not self._valid_share_value(url, resource_type):
             logger.warning(
                 f"[{search_label or 'HDHAVEN'}] 解锁返回链接类型不匹配，已拒绝："
-                f"type={resource_type}，url={url}"
+                f"type={resource_type}"
             )
             self._budget.discard_cached_url(slug)
             return ""

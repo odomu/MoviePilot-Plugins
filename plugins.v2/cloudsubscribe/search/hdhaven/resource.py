@@ -179,7 +179,7 @@ class HDHavenResourceService:
 
     def __init__(self, client: HDHavenClient, unlocks_per_minute: int = 2):
         self.client = client
-        session_key = f"{client.username or 'default'}"
+        session_key = client.account_key
         self._session_key = session_key
         self._unlock_limiter = _UnlockLimiter(session_key, unlocks_per_minute)
         self._preview_cache = create_platform_ttl_cache(
@@ -207,7 +207,13 @@ class HDHavenResourceService:
 
         # 调用影视关联资源接口：GET /api/resources/{type}/{tmdb_id}
         try:
-            resp = self.client.request("GET", f"/api/resources/{normalized_type}/{int(tmdb_id)}")
+            if self.client.openapi:
+                resp = self.client.open_request(
+                    "GET", "resources",
+                    params={"type": normalized_type, "tmdb_id": str(int(tmdb_id)), "page_size": 50},
+                )
+            else:
+                resp = self.client.request("GET", f"/api/resources/{normalized_type}/{int(tmdb_id)}")
             if resp.status_code == 200:
                 data = resp.json()
                 if isinstance(data, dict):
@@ -232,6 +238,21 @@ class HDHavenResourceService:
         for item in raw_list:
             if not isinstance(item, dict):
                 continue
+            if self.client.openapi:
+                if (
+                        str(item.get("tmdb_id")) != str(tmdb_id)
+                        or item.get("media_type") != normalized_type
+                        or not item.get("slug") or item.get("validate_status") == "invalid"
+                        or type(item.get("unlock_points")) is not int or item["unlock_points"] < 0
+                ):
+                    continue
+                item = {
+                    **item,
+                    "title": item.get("title") or item.get("media_title"),
+                    "resolution": " ".join(item.get("video_resolution") or []),
+                    "quality": " ".join(item.get("source") or []),
+                    "unlock_points": 0 if item.get("is_unlocked") is True else item["unlock_points"],
+                }
             pan_type = str(item.get("pan_type") or item.get("storage") or item.get("type") or "").lower()
             std_pan = normalize_resource_type(pan_type)
             if enabled_pan_types and std_pan not in enabled_pan_types:
@@ -283,12 +304,12 @@ class HDHavenResourceService:
                 "resource_ref": slug,
                 "id": slug,
                 "need_unlock": not is_unlocked and point_cost > 0,
-                "need_access": not is_unlocked and point_cost <= 0,
+                "need_access": not download_url and point_cost <= 0,
                 "unlock_points": point_cost,
                 "is_unlocked": is_unlocked,
                 "is_free": is_free,
                 "can_preview": True,
-                "supports_file_preview": True,
+                "supports_file_preview": not self.client.openapi,
                 "download_url": download_url,
                 "episode_range": episode_range,
                 "provider_data": {
@@ -385,6 +406,9 @@ class HDHavenResourceService:
         return results
 
     def get_file_preview(self, slug: str) -> Dict[str, Any]:
+        if self.client.openapi:
+            # 官方详情不提供文件树，沿用集数范围校验，不为预览解锁。
+            return {"files": [], "file_count": 0}
         cached = self._preview_cache.get(slug)
         if isinstance(cached, dict):
             return copy.deepcopy(cached)
@@ -595,7 +619,10 @@ class HDHavenResourceService:
                     f"{clean[:8]}-{clean[8:12]}-{clean[12:16]}-{clean[16:20]}-{clean[20:]}"
                     if len(clean) == 32 else str(slug or "").strip()
                 )
-                resp = self.client.request("POST", "/api/resources/unlock", json_data={"slug": uuid_str})
+                if self.client.openapi:
+                    resp = self.client.unlock_openapi(str(slug), point_cost if budget else 0)
+                else:
+                    resp = self.client.request("POST", "/api/resources/unlock", json_data={"slug": uuid_str})
                 if resp.status_code not in (200, 201):
                     raise HDHavenError(
                         f"资源解锁接口异常（HTTP {resp.status_code}）：{resp.text[:200]}",
@@ -614,7 +641,8 @@ class HDHavenResourceService:
 
             self._unlock_limiter.record()
             if budget and share_url:
-                budget.record_result(slug, share_url, point_cost if share_url else 0)
+                already_owned = self.client.openapi and data.get("already_owned") is True
+                budget.record_result(slug, share_url, 0 if already_owned else point_cost)
 
             return {
                 "url": share_url,
