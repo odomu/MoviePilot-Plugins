@@ -6,7 +6,7 @@ from typing import Any, Callable, Dict, Optional
 
 from app.log import logger
 
-from ...utils.http_client import (
+from ....utils.http_client import (
     RequestGate,
     gated_idempotent_request,
     gated_request,
@@ -16,7 +16,7 @@ from ...utils.http_client import (
 )
 
 
-class JuyingError(RuntimeError):
+class JuyingWebError(RuntimeError):
     """聚影登录、搜索或资源解析失败。"""
 
     def __init__(self, message: str, code: str = "juying_error"):
@@ -32,11 +32,23 @@ class JuyingClient:
     _LOGIN_LOCK = threading.RLock()
 
     _HEADERS = {
-        "Accept": "application/json, text/plain, */*",
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/128.0.0.0 Safari/537.36"
+        ),
+        "Accept": "*/*",
         "Content-Type": "application/json",
         "X-Requested-With": "XMLHttpRequest",
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "sec-ch-ua": '"Chromium";v="128", "Not(A:Brand";v="24", "Google Chrome";v="128"',
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": '"Windows"',
+        "sec-fetch-dest": "empty",
+        "sec-fetch-mode": "cors",
+        "sec-fetch-site": "same-origin",
+        "cache-control": "no-cache",
+        "pragma": "no-cache",
     }
 
     def __init__(
@@ -74,10 +86,14 @@ class JuyingClient:
     def _timeout(self) -> tuple[int, int]:
         return min(15, self._request_timeout), self._request_timeout
 
-    @classmethod
-    def _create_session(cls):
+    def _create_session(self):
+        """创建带浏览器指纹的会话；站点按 sec-fetch-*/sec-ch-ua* 头判定浏览器。"""
         session = requests.Session(impersonate="chrome")
-        session.headers.update(cls._HEADERS)
+        session.headers.update({
+            **self._HEADERS,
+            "Referer": f"{self.base_url}/",
+            "Origin": self.base_url,
+        })
         return session
 
     def _session_request(self, *args, **kwargs):
@@ -151,9 +167,9 @@ class JuyingClient:
 
     def _ensure_available(self) -> None:
         if not self.username or not self.password:
-            raise JuyingError("聚影账号或密码未配置", "juying_not_configured")
+            raise JuyingWebError("聚影账号或密码未配置", "juying_not_configured")
         if self._circuit_open_until > time.monotonic():
-            raise JuyingError("聚影请求暂时受限，请稍后重试", "juying_rate_limited")
+            raise JuyingWebError("聚影请求暂时受限，请稍后重试", "juying_rate_limited")
 
     @property
     def is_configured(self) -> bool:
@@ -179,12 +195,12 @@ class JuyingClient:
                     timeout=self._timeout,
                 )
             except requests.exceptions.RequestException as error:
-                raise JuyingError(
+                raise JuyingWebError(
                     f"聚影登录初始化失败：{request_error_summary(error)}",
                     "juying_login_failed",
                 ) from error
             if csrf_response.status_code != 200:
-                raise JuyingError(
+                raise JuyingWebError(
                     f"聚影 CSRF 初始化失败（HTTP {csrf_response.status_code}）",
                     "juying_login_failed",
                 )
@@ -200,12 +216,12 @@ class JuyingClient:
                     timeout=self._timeout,
                 )
             except requests.exceptions.RequestException as error:
-                raise JuyingError(
+                raise JuyingWebError(
                     f"聚影登录失败：{request_error_summary(error)}",
                     "juying_login_failed",
                 ) from error
             if response.status_code != 200 or not self._json_response(response):
-                raise JuyingError(
+                raise JuyingWebError(
                     f"聚影登录失败（HTTP {response.status_code}）",
                     "juying_login_failed",
                 )
@@ -216,7 +232,7 @@ class JuyingClient:
             )
             if not token:
                 message = payload.get("message") if isinstance(payload, dict) else ""
-                raise JuyingError(
+                raise JuyingWebError(
                     str(message or "聚影登录未返回会话令牌"),
                     "juying_login_failed",
                 )
@@ -250,7 +266,7 @@ class JuyingClient:
 
             response = request()
         except requests.exceptions.RequestException as error:
-            raise JuyingError(
+            raise JuyingWebError(
                 f"聚影请求失败：{request_error_summary(error)}",
                 "juying_request_failed",
             ) from error
@@ -278,7 +294,7 @@ class JuyingClient:
                 seconds, status=429, reason="聚影 HTTP 429"
             )
             self._circuit_open_until = time.monotonic() + seconds
-            raise JuyingError("聚影请求过于频繁，已临时暂停该渠道", "juying_rate_limited")
+            raise JuyingWebError("聚影请求过于频繁，已临时暂停该渠道", "juying_rate_limited")
         if response.status_code >= 400:
             message = ""
             if self._json_response(response):
@@ -294,25 +310,25 @@ class JuyingClient:
                     f"csrf={'present' if self._session.cookies.get('csrftoken') else 'missing'}，"
                     f"message={message or '<empty>'}"
                 )
-                raise JuyingError(
+                raise JuyingWebError(
                     message or "聚影资源访问票据已失效",
                     "juying_access_forbidden",
                 )
-            raise JuyingError(
+            raise JuyingWebError(
                 message or f"聚影请求失败（HTTP {response.status_code}）",
                 "juying_request_failed",
             )
         if not self._json_response(response):
-            raise JuyingError(
+            raise JuyingWebError(
                 "聚影返回了非 JSON 页面，接口响应协议异常或已改版",
                 "juying_schema_changed",
             )
         try:
             payload = response.json()
         except ValueError as error:
-            raise JuyingError("聚影返回数据格式异常", "juying_schema_changed") from error
+            raise JuyingWebError("聚影返回数据格式异常", "juying_schema_changed") from error
         if not isinstance(payload, dict):
-            raise JuyingError("聚影返回数据格式异常", "juying_schema_changed")
+            raise JuyingWebError("聚影返回数据格式异常", "juying_schema_changed")
         return payload
 
     def request_json(
@@ -337,7 +353,7 @@ class JuyingClient:
                 or not isinstance(user, dict)
                 or ("points" not in user and "reward_points" not in user)
         ):
-            raise JuyingError(
+            raise JuyingWebError(
                 "聚影账户接口缺少积分字段", "juying_schema_changed"
             )
         raw_points = (
@@ -347,7 +363,7 @@ class JuyingClient:
         try:
             points = int(raw_points or 0)
         except (TypeError, ValueError) as error:
-            raise JuyingError(
+            raise JuyingWebError(
                 "聚影账户积分格式异常", "juying_schema_changed"
             ) from error
         return {
@@ -368,7 +384,7 @@ class JuyingClient:
         """读取聚影当日签到状态与奖励。"""
         payload = self.request_json("GET", "/api/app/checkin/stats/")
         if payload.get("status") != "success":
-            raise JuyingError(
+            raise JuyingWebError(
                 "聚影签到状态接口返回异常", "juying_schema_changed"
             )
         return payload
@@ -386,7 +402,7 @@ class JuyingClient:
         """读取幸运签到状态：今日是否可参与、风险限额与概率表。"""
         payload = self.request_json("GET", "/api/app/checkin/luck/")
         if payload.get("status") != "success":
-            raise JuyingError(
+            raise JuyingWebError(
                 "聚影幸运签到状态接口返回异常", "juying_schema_changed"
             )
         return payload
@@ -395,7 +411,7 @@ class JuyingClient:
         """读取签到幸运奖池状态：剩余积分与今日可领取情况。"""
         payload = self.request_json("GET", "/api/app/checkin/bonus-pool/")
         if payload.get("status") != "success":
-            raise JuyingError(
+            raise JuyingWebError(
                 "聚影签到奖池接口返回异常", "juying_schema_changed"
             )
         return payload
@@ -404,9 +420,9 @@ class JuyingClient:
         """执行幸运签到（与普通签到每日二选一，结果不可重抽）。"""
         stats = self.get_luck_stats()
         if stats.get("enabled") is False:
-            raise JuyingError("聚影幸运签到未开放", "juying_luck_disabled")
+            raise JuyingWebError("聚影幸运签到未开放", "juying_luck_disabled")
         if stats.get("can_draw") is False:
-            raise JuyingError(
+            raise JuyingWebError(
                 str(stats.get("can_draw_reason") or "聚影幸运签到今日不可参与"),
                 "juying_luck_unavailable",
             )
@@ -467,7 +483,7 @@ class JuyingClient:
         payload: Dict[str, Any] = {}
         try:
             payload = self.request_json("POST", "/api/app/checkin/do/")
-        except JuyingError:
+        except JuyingWebError:
             if not self.get_checkin_stats().get("checked_today"):
                 raise
         return {
@@ -495,7 +511,7 @@ class JuyingClient:
             }
         try:
             payload = self.draw_luck()
-        except JuyingError as error:
+        except JuyingWebError as error:
             if error.code == "juying_luck_unavailable":
                 # 今日已选择普通签到：记为已签到，不当作失败
                 return {
@@ -520,7 +536,7 @@ class JuyingClient:
         """执行聚影每日签到（普通/幸运二选一），随后领取当日签到幸运奖池。"""
         normalized_mode = str(mode or "normal").strip().lower()
         if normalized_mode not in {"normal", "lucky"}:
-            raise JuyingError("聚影签到模式无效", "invalid_mode")
+            raise JuyingWebError("聚影签到模式无效", "invalid_mode")
         before = self.get_account_info()
         signin = (
             self._signin_luck()
@@ -531,11 +547,11 @@ class JuyingClient:
         if signin.get("success"):
             try:
                 bonus = self.claim_bonus_pool()
-            except JuyingError as error:
+            except JuyingWebError as error:
                 bonus = {"success": False, "skipped": True, "message": str(error)}
         try:
             after = self.get_account_info()
-        except JuyingError:
+        except JuyingWebError:
             # 账户接口失败时退回签到/奖池返回的余额，避免误判积分变化
             after = dict(before)
             balance = bonus.get("balance_after") or signin.get("balance_after")

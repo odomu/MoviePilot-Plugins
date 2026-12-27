@@ -7,15 +7,15 @@ from urllib.parse import urlparse
 
 from app.log import logger
 
-from .client import JuyingClient, JuyingError
-from ..matching import (
+from .client import JuyingClient, JuyingWebError
+from ...matching import (
     extract_season,
     extract_year,
     media_identifier_queries,
     normalize_title,
     title_matches,
 )
-from ..types import (
+from ...types import (
     RESOURCE_TYPE_ORDER,
     SUPPORTED_RESOURCE_TYPES,
     TYPE_HOSTS,
@@ -23,7 +23,7 @@ from ..types import (
     resource_type_from_text,
     resource_type_from_url,
 )
-from ...utils.cache import (
+from ....utils.cache import (
     create_platform_ttl_cache,
     normalize_platform_cache_key,
 )
@@ -67,7 +67,9 @@ class JuyingResourceService:
     @staticmethod
     def _type_matches(value: object, media_type: str) -> bool:
         actual = str(value or "").strip().casefold()
-        return actual == "tv" if media_type == "tv" else actual in {"movie", "anime", "doc"}
+        if media_type == "tv":
+            return actual in {"tv", "anime", "variety", "doc"}
+        return actual in {"movie", "anime", "doc"}
 
     def _select_movie(
             self, rows: Iterable[Dict[str, Any]], expected_titles: List[str],
@@ -202,26 +204,21 @@ class JuyingResourceService:
                     return candidates
         return []
 
-    def _load_resources(self, movie_id: int) -> List[Dict[str, Any]]:
-        resources, seen = [], set()
+    def _iter_resource_rows(self, movie_id: int, page_size: int):
+        """逐页产出资源行，调用方可提前停止以减少请求。"""
         for page in range(1, self._MAX_RESOURCE_PAGES + 1):
             payload = self._client.request_json(
                 "GET", f"/api/app/movie/{movie_id}/resources/",
-                params={"page": page, "page_size": 120 if page == 1 else 200},
+                params={"page": page, "page_size": page_size},
             )
             rows = payload.get("resources") or []
             if not isinstance(rows, list) or not rows:
-                break
+                return
             for row in rows:
-                if not isinstance(row, dict):
-                    continue
-                resource_id = str(row.get("id") or "").strip()
-                if resource_id and resource_id not in seen:
-                    seen.add(resource_id)
-                    resources.append(dict(row))
+                if isinstance(row, dict):
+                    yield row
             if not payload.get("has_more"):
-                break
-        return resources
+                return
 
     @staticmethod
     def _resource_type(row: Dict[str, Any]) -> str:
@@ -251,11 +248,22 @@ class JuyingResourceService:
                              douban_id: Optional[object], imdb_id: Optional[object],
                              season: Optional[int],
                              force: bool = False,
-                             filter_season: bool = True) -> List[Dict[str, Any]]:
+                             filter_season: bool = True,
+                             allowed_types: Optional[Iterable[str]] = None,
+                             limit: Optional[int] = None,
+                             resource_list_mode: bool = False) -> List[Dict[str, Any]]:
+        allowed = tuple(dict.fromkeys(
+            str(value).strip().casefold() for value in (allowed_types or ())
+            if str(value).strip()
+        ))
+        allowed_set = set(allowed)
+        top_type = allowed[0] if allowed else ""
+        limit_value = max(1, int(limit)) if limit else 0
         cache_key = (media_type, tmdb_id or 0, str(douban_id or ""),
                      str(imdb_id or "").casefold(), normalize_title(title),
                      tuple(normalize_title(item) for item in alternative_titles), year,
-                     season or 0, bool(filter_season))
+                     season or 0, bool(filter_season), allowed, limit_value,
+                     bool(resource_list_mode))
         cache_key = normalize_platform_cache_key(cache_key)
         if not force:
             cached = self._search_cache.get(cache_key)
@@ -265,7 +273,10 @@ class JuyingResourceService:
         context = {"title": title, "alternative_titles": alternative_titles, "year": year,
                    "media_type": media_type, "tmdb_id": tmdb_id,
                    "douban_id": douban_id, "imdb_id": imdb_id, "season": season,
-                   "filter_season": filter_season}
+                   "filter_season": filter_season,
+                   "allowed_types": list(allowed) if allowed else None,
+                   "limit": limit_value or None,
+                   "resource_list_mode": bool(resource_list_mode)}
         public_rows: List[Dict[str, Any]] = []
         for movie in self._find_movie_candidates(
                 title, alternative_titles, year, media_type,
@@ -277,16 +288,22 @@ class JuyingResourceService:
             source_url = f"{self._client.base_url}/movie/{movie_id}"
             identity_verified = bool(movie.get("_identity_verified"))
             candidate_rows: List[Dict[str, Any]] = []
-            for row in self._load_resources(movie_id):
+            top_count = 0
+            page_size = max(20, min(120, (limit_value or 5) * 10))
+            for row in self._iter_resource_rows(movie_id, page_size):
                 resource_type = self._resource_type(row)
                 resource_id = str(row.get("id") or "").strip()
                 if not resource_type or not resource_id:
+                    continue
+                if allowed_set and resource_type not in allowed_set:
                     continue
                 resource_title = str(row.get("title") or row.get("description") or
                                      row.get("resource_description") or f"聚影资源 #{resource_id}").strip()
                 resource_season = extract_season(resource_title)
                 if (filter_season and media_type == "tv" and season
                         and resource_season not in (None, season)):
+                    continue
+                if allowed_set and not resource_list_mode and not row.get("link_exposed"):
                     continue
                 self._resource_cache.set(resource_id, dict(row))
                 self._resource_context.set(resource_id, dict(context))
@@ -306,6 +323,10 @@ class JuyingResourceService:
                                            int(season)
                                            if identity_verified and season else None
                                        )})
+                if top_type and resource_type == top_type:
+                    top_count += 1
+                    if limit_value and top_count >= limit_value:
+                        break
             if candidate_rows:
                 public_rows = candidate_rows
                 logger.debug(
@@ -333,7 +354,7 @@ class JuyingResourceService:
                 or resource_type_from_url(target) != resource_type
                 or (resource_type in TYPE_HOSTS and scheme != "https")
         ):
-            raise JuyingError("聚影返回的资源链接格式异常", "juying_invalid_link")
+            raise JuyingWebError("聚影返回的资源链接格式异常", "juying_invalid_link")
 
     @staticmethod
     def _access_path(raw: Dict[str, Any], resource_id: str) -> str:
@@ -356,13 +377,13 @@ class JuyingResourceService:
         if not isinstance(raw, dict):
             raw = self._reload_resource(resource_id)
         if not isinstance(raw, dict):
-            raise JuyingError("聚影资源票据已失效，请重新搜索", "juying_ticket_expired")
+            raise JuyingWebError("聚影资源票据已失效，请重新搜索", "juying_ticket_expired")
         if not raw.get("link_exposed"):
-            raise JuyingError(str(raw.get("link_hidden_reason") or "当前账号不可访问该资源"),
+            raise JuyingWebError(str(raw.get("link_hidden_reason") or "当前账号不可访问该资源"),
                               "juying_link_hidden")
         ticket = str(raw.get("access_ticket") or "").strip()
         if not ticket:
-            raise JuyingError("聚影资源缺少访问票据", "juying_ticket_expired")
+            raise JuyingWebError("聚影资源缺少访问票据", "juying_ticket_expired")
         try:
             payload = self._client.request_json(
                 "POST",
@@ -370,7 +391,7 @@ class JuyingResourceService:
                 protected_access=True,
                 json={"access_ticket": ticket},
             )
-        except JuyingError as error:
+        except JuyingWebError as error:
             if error.code not in {"juying_request_failed", "juying_access_forbidden"}:
                 raise
             logger.debug(
@@ -389,7 +410,7 @@ class JuyingResourceService:
             )
         target = str(payload.get("target") or "").strip()
         if not target:
-            raise JuyingError("聚影资源链接为空", "juying_empty_link")
+            raise JuyingWebError("聚影资源链接为空", "juying_empty_link")
         resource_type = resource_type_from_url(target)
         self._validate_target(resource_type, target)
         access_code = str(payload.get("access_code") or "").strip()
@@ -426,7 +447,10 @@ class JuyingResourceService:
             rows = self._load_search_context(str(title or "").strip(), alternatives,
                                              extract_year(year), "tv" if media_type == "tv" else "movie",
                                              tmdb_id, douban_id, imdb_id, season,
-                                             filter_season=not resource_list_mode)
+                                             filter_season=not resource_list_mode,
+                                             allowed_types=allowed_order,
+                                             limit=normalized_limit,
+                                             resource_list_mode=resource_list_mode)
             order_map = {value: index for index, value in enumerate(allowed_order)}
             fallback_order = len(allowed_order)
             rows.sort(
@@ -456,7 +480,7 @@ class JuyingResourceService:
                     continue
                 try:
                     resolved = self._resolve_resource(row["resource_id"])
-                except JuyingError as error:
+                except JuyingWebError as error:
                     if error.code == "juying_rate_limited":
                         raise
                     logger.debug(

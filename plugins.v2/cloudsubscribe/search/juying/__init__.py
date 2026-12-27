@@ -1,14 +1,21 @@
-"""聚影网页资源搜索客户端。"""
+"""聚影 WebAPI 与官方开放 API 客户端。"""
 
-from .client import JuyingClient, JuyingError
+from .open import (
+    JuyingOpenAPIClient,
+    JuyingOpenAPIError,
+    JuyingOpenAPIResourceService,
+)
 from .provider import create_juying_provider
-from .resource import JuyingResourceService
 from .service import JuyingSearchService
+from .web import JuyingClient, JuyingResourceService, JuyingWebError
 
 __all__ = [
     "JuyingClient",
-    "JuyingError",
     "JuyingResourceService",
+    "JuyingWebError",
+    "JuyingOpenAPIClient",
+    "JuyingOpenAPIError",
+    "JuyingOpenAPIResourceService",
     "JuyingSearchService",
     "create_juying_provider",
 ]

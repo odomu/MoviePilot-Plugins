@@ -1,11 +1,11 @@
 """聚影搜索服务。"""
 
-from typing import Iterable
+from typing import Iterable, Union
 
 from app.schemas.types import MediaType
 
-from .client import JuyingClient
-from .resource import JuyingResourceService
+from .open import JuyingOpenAPIClient, JuyingOpenAPIResourceService
+from .web import JuyingClient, JuyingResourceService
 from ..magnet import clear_cache, media_titles, normalize_magnets
 from ...core.media import media_id_of, tmdb_id_of
 from ...core.search import SearchQuery
@@ -14,8 +14,8 @@ from ...core.search import SearchQuery
 class JuyingSearchService:
     def __init__(
             self,
-            client: JuyingClient,
-            resources: JuyingResourceService,
+            client: Union[JuyingClient, JuyingOpenAPIClient],
+            resources: Union[JuyingResourceService, JuyingOpenAPIResourceService],
             resource_types: Iterable[str],
             result_limit: int,
     ):

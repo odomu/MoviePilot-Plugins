@@ -209,11 +209,25 @@ function providerConfigured(provider) {
       String(props.config.hdhaven_username || "").trim() && String(props.config.hdhaven_password || "").trim(),
     )
   }
+  if (provider.key === "juying") {
+    if (String(props.config.juying_query_mode || "web") === "api") {
+      return Boolean(String(props.config.juying_api_key || "").trim())
+    }
+    return Boolean(
+      String(props.config.juying_username || "").trim() && String(props.config.juying_password || "").trim(),
+    )
+  }
   return provider.credentialKeys.every((key) => Boolean(String(props.config[key] || "").trim()))
 }
 
 function providerMode(provider) {
-  return String(props.config[provider.modeKey] || "normal")
+  if (provider.key === "juying" && String(props.config.juying_query_mode || "web") === "api") {
+    return "normal"
+  }
+  const modes = Array.isArray(provider.modes) ? provider.modes : []
+  const current = String(props.config[provider.modeKey] || "").trim().toLowerCase()
+  if (current && (!modes.length || modes.includes(current))) return current
+  return modes[0] || "normal"
 }
 
 function latestRecord(provider) {

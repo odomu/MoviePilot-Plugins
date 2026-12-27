@@ -53,15 +53,16 @@ spec_c.loader.exec_module(mod_c)
 CheckinService = mod_c.CheckinService
 
 # 加载聚影 client（依赖已被 mock 的 cloudsubscribe.utils.http_client）
-juying_client_path = os.path.join(plugins_v2_path, "cloudsubscribe/search/juying/client.py")
-spec_j = importlib.util.spec_from_file_location("cloudsubscribe.search.juying.client", juying_client_path)
+juying_client_path = os.path.join(plugins_v2_path, "cloudsubscribe/search/juying/open/client.py")
+spec_j = importlib.util.spec_from_file_location("cloudsubscribe.search.juying.open.client", juying_client_path)
 mod_j = importlib.util.module_from_spec(spec_j)
-mod_j.__package__ = "cloudsubscribe.search.juying"
+mod_j.__package__ = "cloudsubscribe.search.juying.open"
 sys.modules["cloudsubscribe.search.juying"] = register_mock("cloudsubscribe.search.juying")
-sys.modules["cloudsubscribe.search.juying.client"] = mod_j
+sys.modules["cloudsubscribe.search.juying.open"] = register_mock("cloudsubscribe.search.juying.open")
+sys.modules["cloudsubscribe.search.juying.open.client"] = mod_j
 spec_j.loader.exec_module(mod_j)
-JuyingClient = mod_j.JuyingClient
-JuyingError = mod_j.JuyingError
+JuyingClient = mod_j.JuyingOpenAPIClient
+JuyingError = mod_j.JuyingOpenAPIError
 
 # 加载核心规范模块（无宿主依赖），校验模式文案契约
 load_module("cloudsubscribe.core.delegation", "plugins.v2/cloudsubscribe/core/delegation.py")
@@ -223,103 +224,119 @@ class TestCheckinModeLabels(unittest.TestCase):
 
 
 class TestJuyingClientCheckin(unittest.TestCase):
-    """测试聚影幸运签到与签到幸运奖池领取链路。"""
+    """测试聚影官方个人 Key 签到接口（/api/key/v1/checkin/）。"""
 
-    def _client(self, responses, points=(100, 149)):
-        client = JuyingClient(username="user", password="pass", base_url="https://www.jying.top")
+    def _client(self, responses):
+        client = JuyingClient(api_key="test-personal-key", base_url="https://www.jying.top")
         transport = _FakeJuyingTransport(responses)
         client.request_json = transport
-        balances = list(points)
-        client.get_account_info = lambda: {"points": balances.pop(0) if len(balances) > 1 else balances[0]}
         return client, transport
 
-    def test_luck_mode_draws_and_claims_bonus_pool(self):
-        """幸运签到成功后应自动领取当日奖池，并把奖池收益计入积分变化。"""
+    def test_normal_checkin_success(self):
+        """未签到时应发起空 JSON 签到请求，并以返回值计算积分与天数。"""
         responses = {
-            ("GET", "/api/app/checkin/luck/"): {"status": "success", "enabled": True, "can_draw": True,
-                                                "consent_required": True},
-            ("GET", "/api/app/profile/"): {"status": "success", "user": {"id": 5554, "points": 100}},
-            ("POST", "/api/app/checkin/luck/draw/"): {
-                "status": "success",
-                "message": "今日结果已记录",
-                "user_points": 112,
-                "draw": {"delta": 12, "date": "2026-10-14"},
+            ("GET", "/api/key/v1/checkin/stats/"): {
+                "status": "success", "checked_today": False,
+                "reward_points": 5, "my_total_days": 24,
             },
-            ("GET", "/api/app/checkin/bonus-pool/"): {
-                "status": "success",
-                "pool": {"id": 4, "title": "每日50W签到幸运奖池", "can_draw": True, "remaining_points": 3000},
-            },
-            ("POST", "/api/app/checkin/bonus-pool/draw/"): {
-                "status": "success",
-                "message": "幸运积分已到账",
-                "pool": {"id": 4, "title": "每日50W签到幸运奖池",
-                         "my_draw": {"reward_points": 37, "balance_after": 149}},
+            ("POST", "/api/key/v1/checkin/do/"): {
+                "status": "success", "message": "签到成功！获得 5 积分",
+                "points_awarded": 5, "checked_today": True, "my_total_days": 25,
             },
         }
-        client, transport = self._client(responses, points=(100, 149))
-        result = client.checkin(mode="lucky")
-
-        self.assertTrue(result["success"])
-        self.assertEqual(result["mode"], "lucky")
-        self.assertEqual(result["signin_points"], 12, "幸运签到收益应取抽奖 delta")
-        self.assertEqual(result["points_change"], 49, "积分变化应包含奖池收益")
-        self.assertIn("签到奖池 +37", result["message"])
-
-        luck_post = transport.post_calls("/api/app/checkin/luck/draw/")
-        self.assertEqual(len(luck_post), 1)
-        self.assertTrue(luck_post[0]["json"]["accept_risk"], "幸运签到必须显式接受风险")
-        self.assertEqual(luck_post[0]["headers"].get("X-Expected-App-User-Id"), "5554")
-        pool_post = transport.post_calls("/api/app/checkin/bonus-pool/draw/")
-        self.assertEqual(len(pool_post), 1)
-        self.assertEqual(pool_post[0]["json"]["pool_id"], 4)
-
-    def test_luck_mode_when_normal_already_chosen(self):
-        """今日已选普通签到时不得发起幸运签到写入，也不得重复计分。"""
-        responses = {
-            ("GET", "/api/app/checkin/luck/"): {
-                "status": "success", "enabled": True, "can_draw": False,
-                "can_draw_reason": "今日已选择普通签到，明天可再选择", "daily_checked_today": True,
-            },
-            ("GET", "/api/app/checkin/bonus-pool/"): {
-                "status": "success", "pool": {"id": 4, "can_draw": False, "can_draw_reason": "本期积分已抽完"},
-            },
-        }
-        client, transport = self._client(responses, points=(133, 133))
-        result = client.checkin(mode="lucky")
-
-        self.assertTrue(result["success"])
-        self.assertTrue(result["already_checked_in"])
-        self.assertEqual(result["points_change"], 0)
-        self.assertEqual(result["signin_points"], 0)
-        self.assertEqual(transport.post_calls("/api/app/checkin/luck/draw/"), [])
-        self.assertEqual(transport.post_calls("/api/app/checkin/bonus-pool/draw/"), [])
-        self.assertNotIn("奖池 +", result["message"])
-
-    def test_bonus_pool_exhausted_is_skipped_silently(self):
-        """奖池抽完时只跳过，不影响普通签到成功结论。"""
-        responses = {
-            ("GET", "/api/app/checkin/stats/"): [
-                {"status": "success", "checked_today": False, "reward_points": 5, "my_total_days": 76},
-                {"status": "success", "checked_today": True, "reward_points": 5, "my_total_days": 77},
-            ],
-            ("POST", "/api/app/checkin/do/"): {"status": "success", "message": "签到成功"},
-            ("GET", "/api/app/checkin/bonus-pool/"): {
-                "status": "success", "pool": {"id": 4, "can_draw": False, "can_draw_reason": "本期积分已抽完"},
-            },
-        }
-        client, transport = self._client(responses, points=(100, 105))
+        client, transport = self._client(responses)
         result = client.checkin(mode="normal")
 
         self.assertTrue(result["success"])
         self.assertFalse(result["already_checked_in"])
+        self.assertEqual(result["mode"], "normal")
         self.assertEqual(result["signin_points"], 5)
-        self.assertEqual(transport.post_calls("/api/app/checkin/bonus-pool/draw/"), [])
-        self.assertNotIn("奖池未领取", result["message"])
+        self.assertEqual(result["points_change"], 5)
+        self.assertEqual(result["signin_days"], 25)
+        self.assertIn("获得 5 积分", result["message"])
+        posts = transport.post_calls("/api/key/v1/checkin/do/")
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0]["json"], {}, "官方签到接口请求体必须是空 JSON 对象")
 
-    def test_invalid_mode_rejected(self):
-        client, _ = self._client({})
+    def test_already_checked_today_skips_post(self):
+        """今日已签到时直接返回已签到，不再发起写入请求。"""
+        responses = {
+            ("GET", "/api/key/v1/checkin/stats/"): {
+                "status": "success", "checked_today": True,
+                "reward_points": 5, "my_total_days": 76,
+            },
+        }
+        client, transport = self._client(responses)
+        result = client.checkin(mode="normal")
+
+        self.assertTrue(result["success"])
+        self.assertTrue(result["already_checked_in"])
+        self.assertEqual(result["signin_points"], 0)
+        self.assertEqual(result["signin_days"], 76)
+        self.assertEqual(transport.post_calls("/api/key/v1/checkin/do/"), [])
+
+    def test_duplicate_checkin_400_treated_as_already_checked(self):
+        """重复签到返回 400 时，以签到状态接口确认已签到并视为成功。"""
+        client = JuyingClient(api_key="test-personal-key", base_url="https://www.jying.top")
+        stats = [
+            {"status": "success", "checked_today": False,
+             "reward_points": 5, "my_total_days": 24},
+            {"status": "success", "checked_today": True,
+             "reward_points": 5, "my_total_days": 25},
+        ]
+        posts = []
+
+        def fake_request(method, path, **kwargs):
+            if path == "/api/key/v1/checkin/stats/":
+                return stats.pop(0)
+            if method == "POST" and path == "/api/key/v1/checkin/do/":
+                posts.append(kwargs)
+                raise JuyingError(
+                    "今日已签到", code="juying_request_failed", status_code=400,
+                )
+            raise AssertionError(f"未预期的聚影请求：{method} {path}")
+
+        client.request_json = fake_request
+        result = client.checkin(mode="normal")
+
+        self.assertTrue(result["success"])
+        self.assertTrue(result["already_checked_in"])
+        self.assertEqual(result["signin_points"], 0)
+        self.assertEqual(result["signin_days"], 25)
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0].get("json"), {})
+
+    def test_lucky_mode_rejected(self):
+        """官方个人接口不再支持幸运签到。"""
+        client, transport = self._client({})
         with self.assertRaises(JuyingError):
-            client.checkin(mode="unknown")
+            client.checkin(mode="lucky")
+        self.assertEqual(transport.calls, [])
+
+    def test_request_sends_x_api_key_and_blocks_writes(self):
+        """只读请求必须携带 X-API-Key，非本人签到的写入请求本地直接拒绝。"""
+        client = JuyingClient(api_key="test-personal-key", base_url="https://www.jying.top")
+        captured = {}
+
+        def fake_request(gate, requester, method, url, **kwargs):
+            captured["method"] = method
+            captured["url"] = url
+            captured["headers"] = kwargs.get("headers") or {}
+            response = MagicMock()
+            response.status_code = 200
+            response.headers = {"content-type": "application/json"}
+            response.json.return_value = {"status": "success"}
+            return response
+
+        with patch.object(mod_j, "gated_idempotent_request", side_effect=fake_request):
+            client.request_json("GET", "/api/read/v1/movies/", params={"q": "火影忍者"})
+        self.assertEqual(captured["headers"].get("X-API-Key"), "test-personal-key")
+        self.assertEqual(captured["url"], "https://www.jying.top/api/read/v1/movies/")
+        self.assertEqual(captured["method"], "GET")
+
+        with self.assertRaises(JuyingError) as ctx:
+            client.request_json("POST", "/api/read/v1/movies/")
+        self.assertEqual(ctx.exception.code, "juying_write_forbidden")
 
 
 class TestCheckinDaysCalculation(unittest.TestCase):
