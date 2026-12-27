@@ -181,7 +181,7 @@ class Dian115SourceDefinition(SearchSourceDefinition):
                         default=4,
                         min=1,
                         max=20,
-                        cols=6,
+                        cols=3,
                     ),
                     FieldSpec(
                         key="dian115_unlocks_per_minute",
@@ -192,7 +192,7 @@ class Dian115SourceDefinition(SearchSourceDefinition):
                         min=1,
                         max=10,
                         suffix="次",
-                        cols=6,
+                        cols=3,
                     ),
                     FieldSpec(
                         key="dian115_request_interval",
@@ -204,7 +204,7 @@ class Dian115SourceDefinition(SearchSourceDefinition):
                         max=10,
                         step=0.2,
                         suffix="秒",
-                        cols=6,
+                        cols=3,
                     ),
                     FieldSpec(
                         key="dian115_timeout",
@@ -215,7 +215,7 @@ class Dian115SourceDefinition(SearchSourceDefinition):
                         min=5,
                         max=120,
                         suffix="秒",
-                        cols=6,
+                        cols=3,
                     ),
                 ],
             ),

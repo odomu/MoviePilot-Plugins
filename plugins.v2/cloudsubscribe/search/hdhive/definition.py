@@ -190,13 +190,6 @@ class HDHiveSourceDefinition(SearchSourceDefinition):
                         cols=12,
                     ),
                     FieldSpec(
-                        key="hdhive_base_url",
-                        label="服务地址",
-                        default="https://re0.me",
-                        cols=12,
-                        show_condition="config.hdhive_query_mode === 'web'",
-                    ),
-                    FieldSpec(
                         key="hdhive_query_mode",
                         label="查询模式",
                         type="select",
@@ -206,6 +199,13 @@ class HDHiveSourceDefinition(SearchSourceDefinition):
                             {"title": "OpenAPI", "value": "api"},
                         ],
                         cols=4,
+                    ),
+                    FieldSpec(
+                        key="hdhive_base_url",
+                        label="服务地址",
+                        default="https://re0.me",
+                        cols=8,
+                        show_condition="config.hdhive_query_mode === 'web'",
                     ),
                     FieldSpec(
                         key="hdhive_api_key",
@@ -262,14 +262,14 @@ class HDHiveSourceDefinition(SearchSourceDefinition):
                     FieldSpec(
                         key="hdhive_username",
                         label="HDHive 用户名",
-                        cols=4,
+                        cols=6,
                         show_condition="config.hdhive_query_mode === 'web'",
                     ),
                     FieldSpec(
                         key="hdhive_password",
                         label="HDHive 密码",
                         type="password",
-                        cols=4,
+                        cols=6,
                         show_condition="config.hdhive_query_mode === 'web'",
                     ),
                     FieldSpec(
@@ -328,7 +328,7 @@ class HDHiveSourceDefinition(SearchSourceDefinition):
                         default=4,
                         min=1,
                         max=20,
-                        cols=3,
+                        cols=4,
                     ),
                     FieldSpec(
                         key="hdhive_timeout",
@@ -339,7 +339,7 @@ class HDHiveSourceDefinition(SearchSourceDefinition):
                         min=5,
                         max=120,
                         suffix="秒",
-                        cols=3,
+                        cols=4,
                     ),
                     FieldSpec(
                         key="hdhive_request_interval",
@@ -351,7 +351,7 @@ class HDHiveSourceDefinition(SearchSourceDefinition):
                         max=10,
                         step=0.5,
                         suffix="秒",
-                        cols=3,
+                        cols=4,
                     ),
                     FieldSpec(
                         key="hdhive_unlocks_per_minute",
@@ -363,7 +363,7 @@ class HDHiveSourceDefinition(SearchSourceDefinition):
                         max=5,
                         step=1,
                         suffix="次/分钟",
-                        cols=3,
+                        cols=4,
                         show_condition="config.hdhive_query_mode === 'web'",
                     ),
                     FieldSpec(
@@ -372,7 +372,7 @@ class HDHiveSourceDefinition(SearchSourceDefinition):
                         hint="按优先级获取磁力资源",
                         type="switch",
                         default=False,
-                        cols=12,
+                        cols=8,
                         show_condition="config.hdhive_query_mode === 'web'",
                     ),
                 ],
