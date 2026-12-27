@@ -46,6 +46,11 @@ except ImportError:
     _platform_launch_context = None
 
 try:
+    from app.sdk.browser import browser_context as _platform_browser_context
+except ImportError:
+    _platform_browser_context = None
+
+try:
     # v2 原生 / v3 兼容别名：平台通用的页面挑战识别（标题 + 选择器）
     from app.helper.cloudflare import under_challenge as _platform_under_challenge
 except ImportError:
@@ -99,6 +104,37 @@ _SOLVER_POLL_INTERVAL = 3.0
 _SOLVER_TASK_TYPE = "TurnstileTaskProxyless"
 #: 质询页找不到验证框且长时间无进展时的重载次数上限。
 _MAX_CHALLENGE_RELOADS = 1
+
+#: Cloudflare Turnstile 官方客户端错误码（中文说明，含是否可重试）。
+_TURNSTILE_ERROR_CODES: Dict[str, str] = {
+    "110100": "无效的 sitekey，请检查 Cloudflare 控制台配置（不可重试）",
+    "110110": "未找到 sitekey，请检查 sitekey 拼写与控制台配置（不可重试）",
+    "110200": "域名未授权，请在 Hostname Management 中添加当前域名（不可重试）",
+    "110600": "质询超时，访客时钟可能不准或质询耗时过长（可重试）",
+    "110620": "交互超时，访客未及时与组件交互，可调用 turnstile.reset() 重置（可重试）",
+    "200100": "时钟或缓存问题，访客时钟错误或质询被中间层缓存（不可重试）",
+    "200500": "iframe 加载失败，请检查 challenges.cloudflare.com 是否被拦截（可重试）",
+    "400020": "无效的 sitekey，请检查 Cloudflare 控制台配置（不可重试）",
+    "400021": "sitekey 域名不匹配，sitekey 区域与脚本标签域名不一致（不可重试）",
+    "400070": "sitekey 已禁用，请检查 Cloudflare 控制台（不可重试）",
+}
+
+
+def format_turnstile_error(code: Any) -> str:
+    """把 Cloudflare Turnstile 错误码转换为官方文档中文说明。"""
+    value = str(code or "").strip()
+    if not value:
+        return "验证失败（未返回错误码）"
+    if value in _TURNSTILE_ERROR_CODES:
+        return f"{value}：{_TURNSTILE_ERROR_CODES[value]}"
+    if value.startswith("300") or value.startswith("600"):
+        return f"{value}：通用质询失败，检测到机器人行为（可重试）"
+    if value == "verification_failed":
+        return "验证失败（未返回错误码）"
+    if value.isdigit():
+        return f"{value}：未知的 Turnstile 错误码"
+    return f"验证失败（{value}）"
+
 
 #: 本地 Turnstile 挂载页：渲染官方组件并换取一次性 token。
 TURNSTILE_MOUNT_HTML = """<!doctype html><html><head><meta charset="utf-8">
@@ -257,7 +293,28 @@ def _platform_browser_available() -> bool:
 
 def _browser_disabled() -> bool:
     """宿主和插件自带浏览器都不可用时才降级。"""
-    return not _platform_browser_available() and launch_context is None
+    return (
+        not _platform_browser_available()
+        and launch_context is None
+    )
+
+
+class _PlatformBrowserLease:
+    """把 MoviePilot 浏览器上下文管理器适配为可复用的 ``close`` 对象。"""
+
+    def __init__(self, manager: Any, context: Any) -> None:
+        self._manager = manager
+        self._context = context
+        self._closed = False
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._context, name)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._manager.__exit__(None, None, None)
 
 
 def launch_challenge_context(proxy: Any):
@@ -269,6 +326,9 @@ def launch_challenge_context(proxy: Any):
         "human_preset": platform_setting("CLOAKBROWSER_HUMAN_PRESET", "careful"),
     }
     if _platform_browser_available():
+        if _platform_browser_context is not None:
+            manager = _platform_browser_context(**options)
+            return _PlatformBrowserLease(manager, manager.__enter__())
         return _platform_launch_context(**options)
     if launch_context is not None:
         logger.info("宿主浏览器不可用，使用插件已安装的 cloakbrowser")
@@ -536,7 +596,7 @@ def turnstile_page_token(
             return token
         error = str(state.get("error") or "")
         if error:
-            raise RuntimeError(f"{tag} Cloudflare 验证失败：{error}")
+            raise RuntimeError(f"{tag} Cloudflare 验证失败：{format_turnstile_error(error)}")
         if state.get("interactive") and not clicked and click_challenge is not None:
             clicked = bool(click_challenge())
         page.wait_for_timeout(200)
