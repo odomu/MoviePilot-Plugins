@@ -211,6 +211,15 @@ class TestCheckinModeLabels(unittest.TestCase):
         self.assertEqual(definition.mode_label("lucky"), "幸运签到")
         self.assertEqual(definition.mode_label("normal"), "普通签到")
 
+    def test_resolve_mode_falls_back_to_default(self):
+        definition = mod_d.build_checkin_definition(
+            _DemoDefinition,
+            group_title="示例签到",
+            modes=("normal",),
+        )
+        self.assertEqual(definition.resolve_mode("LUCKY"), "normal")
+        self.assertEqual(definition.resolve_mode("normal"), "normal")
+
 
 class TestJuyingClientCheckin(unittest.TestCase):
     """测试聚影幸运签到与签到幸运奖池领取链路。"""

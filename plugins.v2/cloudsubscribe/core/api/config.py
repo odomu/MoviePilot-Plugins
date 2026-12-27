@@ -71,12 +71,9 @@ class ConfigApi(OwnerDelegator):
         providers = self.get_checkin_providers()
         for provider in providers:
             mode_key = provider.mode_key
-            mode = str(
-                payload.get(mode_key, "normal") or "normal"
-            ).strip().lower()
-            if mode not in provider.modes:
-                return f"{provider.name} 签到模式无效"
-            payload[mode_key] = mode
+            payload[mode_key] = provider.resolve_mode(
+                payload.get(mode_key) or provider.default_mode
+            )
         try:
             lottery_count = int(
                 payload.get("dian115_lottery_count", 1) or 1

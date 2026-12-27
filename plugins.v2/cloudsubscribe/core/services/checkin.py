@@ -149,10 +149,10 @@ class CheckinService(OwnerDelegator):
         return bool(getattr(self, provider.enabled_attr, False))
 
     def _checkin_mode(self, provider: CheckinDefinition) -> str:
-        """读取渠道配置的签到模式；未配置时回落到渠道声明的默认模式。"""
-        return str(
+        """读取渠道配置的签到模式；未配置或失效时回落到渠道声明的默认模式。"""
+        return provider.resolve_mode(
             getattr(self, provider.mode_attr, "") or provider.default_mode
-        ).strip().lower()
+        )
 
     def is_checkin_ready(self, provider: CheckinDefinition) -> bool:
         """渠道凭据是否齐备：优先用渠道声明的判定，否则检查 credential_attrs。"""
@@ -740,10 +740,7 @@ class CheckinService(OwnerDelegator):
             return adapter, "", f"{adapter.name} 每日签到未启用"
         if not self.is_checkin_ready(adapter):
             return adapter, "", self._configuration_message(adapter)
-        normalized_mode = str(mode or self._checkin_mode(adapter)).strip().lower()
-        if normalized_mode not in adapter.modes:
-            return adapter, normalized_mode, f"{adapter.name} 签到模式无效"
-        return adapter, normalized_mode, ""
+        return adapter, adapter.resolve_mode(mode or self._checkin_mode(adapter)), ""
 
     def _acquire_run_slot(
             self, adapter: CheckinDefinition, lock_acquired: bool

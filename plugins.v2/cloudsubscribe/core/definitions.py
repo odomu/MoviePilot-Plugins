@@ -195,6 +195,11 @@ class CheckinDefinition:
         key = str(mode or "").strip().lower()
         return str(self.mode_labels.get(key) or key)
 
+    def resolve_mode(self, mode: str) -> str:
+        """取有效模式；配置中的旧值或非法值回落到渠道默认模式。"""
+        key = str(mode or "").strip().lower()
+        return key if key in self.modes else self.default_mode
+
     def to_provider_spec(self) -> Dict[str, Any]:
         """供前端 checkin-timeline 消费的提供者规格。"""
         return {
@@ -203,6 +208,7 @@ class CheckinDefinition:
             "icon": self.icon,
             "enabledKey": self.enabled_key,
             "modeKey": self.mode_key,
+            "modes": list(self.modes),
             "credentialKeys": list(self.credential_keys),
             "pointsLabel": self.points_label,
             "trackDays": self.track_days,
