@@ -238,8 +238,13 @@ class JuyingOpenAPIResourceService:
         link = str(value or "").strip()
         if not link or "*" in link or " " in link:
             return ""
-        parsed = urlparse(link)
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        try:
+            parsed = urlparse(link)
+            hostname = parsed.hostname
+        except ValueError:
+            # 站点可能出现方括号不匹配的脏链接，按不可用处理，不影响其他候选。
+            return ""
+        if parsed.scheme not in {"http", "https"} or not hostname:
             return ""
         return link
 

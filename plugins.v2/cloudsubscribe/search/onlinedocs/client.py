@@ -31,7 +31,10 @@ _QQ_ID_RE = re.compile(r"/(?:doc|sheet|s)/([^/?#]+)", re.IGNORECASE)
 
 
 def is_online_document_url(url: str) -> bool:
-    host = (urlparse(str(url or "").strip()).hostname or "").lower()
+    try:
+        host = (urlparse(str(url or "").strip()).hostname or "").lower()
+    except ValueError:
+        return False
     return host in _DOC_HOSTS or any(host.endswith("." + item) for item in _DOC_HOSTS)
 
 

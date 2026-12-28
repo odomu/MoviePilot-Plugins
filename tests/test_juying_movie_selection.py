@@ -245,6 +245,24 @@ class TestJuyingMovieSelection(unittest.TestCase):
         self.assertEqual(result[0]["title"], "凡人修仙传 (2020) 4K")
         self.assertEqual(result[0]["resource_type"], "115")
 
+    def test_invalid_share_link_does_not_abort_search(self):
+        # 脏链接只按不可用处理，不能中断整次搜索。
+        rows = [movie_row(866, 2011)]
+        resources = {
+            866: [
+                {"id": "bad", "resource_type": "115", "share_link": "https://[bad/path"},
+                resource_row("ok", "权力的游戏 第一季 115"),
+            ]
+        }
+        service = self.service(make_client({"权力的游戏": rows}, resources))
+        result = service._load_search_context(
+            "权力的游戏", [], "2011", "tv", 1399, None, None, season=1,
+        )
+        by_id = {row["resource_id"]: row for row in result}
+        self.assertFalse(by_id["bad"]["link_exposed"])
+        self.assertTrue(by_id["ok"]["link_exposed"])
+        self.assertEqual(len(result), 2)
+
     def test_masked_share_link_is_not_exposed(self):
         rows = [movie_row(866, 2011)]
         resources = {

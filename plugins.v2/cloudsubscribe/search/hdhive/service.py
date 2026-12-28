@@ -94,8 +94,11 @@ class HDHiveSearchService(OwnerDelegator):
         candidate = str(resource.get("source_url") or "").strip()
         if not candidate:
             return ""
-        resolved = urljoin("https://re0.me/", candidate)
-        parsed = urlparse(resolved)
+        try:
+            resolved = urljoin("https://re0.me/", candidate)
+            parsed = urlparse(resolved)
+        except ValueError:
+            return ""
         if parsed.scheme not in {"http", "https"} or parsed.netloc.lower() != "re0.me":
             return ""
         if not re.fullmatch(

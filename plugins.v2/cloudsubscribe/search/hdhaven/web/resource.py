@@ -62,7 +62,10 @@ def normalize_share_url(
 ) -> str:
     candidate = decode_embedded_text(value).strip().rstrip("),.;]}")
     if resource_type_value == "115" and candidate:
-        parsed = urlsplit(candidate)
+        try:
+            parsed = urlsplit(candidate)
+        except ValueError:
+            return ""
         query = parse_qsl(parsed.query, keep_blank_values=True)
         embedded_code = next((
             item for key, item in query

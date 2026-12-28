@@ -848,7 +848,10 @@ class SearchApi(OwnerDelegator):
             source_url = ""
             for value in (item.get("source_url"), item.get("media_page_url")):
                 candidate = str(value or "").strip()
-                parsed = urlparse(candidate)
+                try:
+                    parsed = urlparse(candidate)
+                except ValueError:
+                    continue
                 if (parsed.scheme in {"http", "https"} and parsed.netloc
                         and (parsed.path.rstrip("/") or parsed.query)):
                     source_url = candidate
