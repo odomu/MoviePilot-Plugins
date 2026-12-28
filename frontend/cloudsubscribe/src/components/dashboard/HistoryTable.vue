@@ -1542,6 +1542,15 @@ function deleteTitle(record) {
   padding-bottom: 0 !important;
 }
 
+/* 固定表头必须完全遮住滚动内容；宿主透明主题会把 thead 背景改透明导致文字重叠。 */
+.history-table.history-table :deep(.v-table__wrapper > table > thead),
+.history-table.history-table :deep(.v-table__wrapper > table > thead > tr > th) {
+  background: rgb(var(--v-theme-surface)) !important;
+  background-color: rgb(var(--v-theme-surface)) !important;
+  background-image: none !important;
+  backdrop-filter: none !important;
+}
+
 .summary-chips {
   display: flex;
   flex-wrap: wrap;
