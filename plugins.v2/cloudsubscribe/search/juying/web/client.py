@@ -287,7 +287,7 @@ class JuyingClient:
         if response.status_code == 429:
             retry_after = response.headers.get("retry-after") or ""
             try:
-                seconds = max(30, min(120, int(float(retry_after))))
+                seconds = max(1, int(float(retry_after)))
             except (TypeError, ValueError):
                 seconds = 60
             self._request_gate.activate_cooldown(

@@ -339,6 +339,24 @@ class TestJuyingClientCheckin(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "juying_write_forbidden")
 
 
+class TestJuyingRateLimitBackoff(unittest.TestCase):
+    """服务端 Retry-After 不应被本地截短。"""
+
+    def test_retry_after_600_not_truncated(self):
+        client = JuyingClient(api_key="test-personal-key", base_url="https://www.jying.top")
+        client._request_gate = MagicMock()
+        response = MagicMock()
+        response.status_code = 429
+        response.headers = {"content-type": "application/json", "retry-after": "600"}
+        response.json.return_value = {"status": "error", "message": "请求过于频繁"}
+
+        with self.assertRaises(JuyingError):
+            client._handle_response(response, "/api/read/v1/movies/")
+
+        client._request_gate.activate_cooldown.assert_called_once()
+        self.assertEqual(client._request_gate.activate_cooldown.call_args[0][0], 600)
+
+
 class TestCheckinDaysCalculation(unittest.TestCase):
     """测试 CheckinService._calculate_signin_days 的统计与融合算法。"""
 

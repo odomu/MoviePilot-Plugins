@@ -227,7 +227,8 @@ class JuyingOpenAPIClient:
                     "juying_cooldown",
                     429,
                 )
-            seconds = max(30, min(retry_after or 60, 120))
+            # 服务端 Retry-After 优先且不截短，缺失或无效时才用默认退避。
+            seconds = retry_after or 60
             self._request_gate.activate_cooldown(
                 seconds, status=429, reason="聚影 HTTP 429"
             )
