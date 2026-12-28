@@ -249,6 +249,27 @@ class TestSyncHandlerEpisodeBatchTransfer(unittest.TestCase):
         self.subscribe.name = "美国人质"
         self.subscribe.year = 2026
 
+    def test_upgrade_only_transfers_selected_episodes(self):
+        """洗版补缺也只取命中的剧集，不把同一分享中已跳过的旧集整包转存。"""
+        self.handler._is_cloud_upgrade_subscribe = lambda subscribe: True
+        transfer = self.handler._share_transfer
+        transfer.transfer_share = MagicMock(return_value=True)
+        self.handler._transfer_episode_batch(
+            matched_items=[{
+                "file": {"id": "ep3", "name": "S01E03.mkv", "parent_path": "Show.4K"},
+                "episode": 3, "is_upgrade": False,
+                "target_name": "S01E03.mkv", "target_dir": "/Show",
+            }],
+            share_url="https://115.com/s/sample_share",
+            mediainfo=self.mediainfo,
+            subscribe=self.subscribe,
+            season=1,
+            sub_key="tv_239618",
+        )
+        transfer.transfer_share.assert_not_called()
+        self.assertEqual(transfer.transfer_files_batch.call_args.kwargs["file_ids"], ["ep3"])
+        self.assertEqual(transfer.transfer_files_batch.call_args.kwargs["save_path"], "/待整理/Show.4K")
+
     def test_partial_transfer_preserves_parent_folder_when_organize_disabled(self):
         """ 关闭整理时，哪怕仅转存一部分（更02集），也必须保留母文件夹。"""
         self.handler._organize_after_transfer = False

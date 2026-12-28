@@ -956,7 +956,12 @@ class SyncHandler:
                 processed_items = selected_items
                 pre_existing_ids = set()
                 share_transferred = False
-                if not organize_enabled and hasattr(self._share_transfer, "transfer_share"):
+                # 洗版已逐集比较，整包转存会把同分跳过的剧集一并带回。
+                if (
+                        not organize_enabled
+                        and hasattr(self._share_transfer, "transfer_share")
+                        and not self._is_cloud_upgrade_subscribe(subscribe)
+                ):
                     try:
                         logger.info(
                             f"转存后整理已关闭，执行整包分享转存以保留母文件夹与目录结构：{share_url} -> {self._cloud_transfer_path}"
