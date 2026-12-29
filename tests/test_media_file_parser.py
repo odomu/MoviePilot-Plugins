@@ -17,6 +17,26 @@ class TestMediaFileParser(unittest.TestCase):
     媒体文件解析模块测试用例
     """
 
+    def test_flat_share_keeps_quality_directory(self):
+        name = "Show.S01E03.mkv"
+        path = f"Show.4K.WEB-DL/S01/{name}"
+        files = [{"name": name, "relative_path": path, "size": 100 * 1024 ** 2}]
+        parsed = list(MediaFileParser.iter_files(files))
+        selected = mod.TransferFileFilter(episode_min_mb=50).select(parsed)
+        self.assertEqual(selected[0]["_relative_path"], path)
+        self.assertEqual(selected[0]["name"], name)
+
+    def test_iter_files_preserves_explicit_and_nested_paths(self):
+        files = [
+            {"name": "a.mkv", "_relative_path": "A/a.mkv", "relative_path": "B/a.mkv"},
+            {"name": "S01", "is_dir": True, "children": [
+                {"name": "b.mkv", "relative_path": "b.mkv"},
+            ]},
+            {"name": "c.mkv"},
+        ]
+        paths = [item["_relative_path"] for item in MediaFileParser.iter_files(files)]
+        self.assertEqual(paths, ["A/a.mkv", "S01/b.mkv", "c.mkv"])
+
     def test_transfer_filter(self):
         files = [{"name": name, "size": size * 1024 ** 2} for name, size in (
             ("仙逆169预告片.mp4", 300), ("S01E169.Trailer.mkv", 300),
