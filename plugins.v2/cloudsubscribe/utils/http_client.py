@@ -6,9 +6,13 @@ import threading
 import time
 from collections import deque
 from contextlib import contextmanager
+from email.utils import parsedate_to_datetime
 from functools import partial
+from hashlib import sha256
+from math import ceil, isfinite
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
+from weakref import WeakValueDictionary
 
 from app.log import logger
 from curl_cffi import requests
@@ -86,6 +90,69 @@ class RequestGateCooldown(RuntimeError):
         self.status = int(status or 0)
 
 
+def retry_after_seconds(headers) -> Optional[int]:
+    """RFC Retry-After 支持非负秒数或 HTTP 日期；无效值交给默认退避。"""
+    raw = str(headers.get("retry-after") or headers.get("Retry-After") or "").strip()
+    if not raw:
+        return None
+    try:
+        if re.fullmatch(r"[0-9]+", raw):
+            seconds = int(raw)
+            return seconds if isfinite(seconds) else None
+        retry_at = parsedate_to_datetime(raw)
+        if retry_at.tzinfo is not None:
+            return max(0, ceil(retry_at.timestamp() - time.time()))
+    except (ValueError, OverflowError, OSError):
+        pass
+    return None
+
+
+class _RequestCooldown:
+    """按渠道账号共享冷却；运行时用单调时钟，落库只保存绝对截止时间。"""
+
+    def __init__(self, key: str = "", store=None):
+        self._lock = threading.RLock()
+        self._key = key
+        self._until = 0.0
+        self._status = 0
+        if store is not None:
+            try:
+                saved = store.load_request_cooldown(key)
+                remaining = float(saved.get("until", 0)) - time.time()
+                if isfinite(remaining) and remaining > 0:
+                    self._status = int(saved.get("status", 0))
+                    self._until = time.monotonic() + remaining
+            except Exception as error:
+                logger.warning(f"读取渠道冷却失败：{type(error).__name__}")
+
+    def remaining(self, now: float):
+        with self._lock:
+            return (self._until - now, self._status) if self._until > now else (0.0, 0)
+
+    def extend(self, seconds: int, status: int, store) -> bool:
+        with self._lock:
+            until = time.monotonic() + seconds
+            if until <= self._until:
+                return False
+            self._until, self._status = until, status
+            if self._key and store is not None:
+                self._save(store, {"until": time.time() + seconds, "status": status})
+            return True
+
+    def clear(self, store) -> None:
+        with self._lock:
+            active = self._until > time.monotonic()
+            self._until, self._status = 0.0, 0
+            if active and self._key and store is not None:
+                self._save(store, {})
+
+    def _save(self, store, value) -> None:
+        try:
+            store.save_request_cooldown(self._key, value)
+        except Exception as error:
+            logger.warning(f"保存渠道冷却失败：{type(error).__name__}")
+
+
 class RequestGate:
     """串行协调登录、挑战和业务接口的请求间隔及风控冷却。"""
 
@@ -93,6 +160,8 @@ class RequestGate:
     _GLOBAL_MINIMUM_INTERVAL = 1.0
     _SHARED_LOCK = threading.RLock()
     _SHARED_GATES: Dict[tuple, "RequestGate"] = {}
+    _SHARED_COOLDOWNS = WeakValueDictionary()
+    cooldown_store = None  # 由插件绑定私有库；独立客户端仍可使用内存门控。
 
     @classmethod
     def shared(cls, name: str, identity: Any, **kwargs) -> "RequestGate":
@@ -106,11 +175,17 @@ class RequestGate:
             int(kwargs.get("max_requests_per_window", 0) or 0),
             round(float(kwargs.get("request_window_seconds", 60.0) or 60.0), 3),
         )
-        key = (str(name or "搜索接口"), str(identity or "default"), config)
+        scope = (str(name or "搜索接口"), str(identity or "default"))
+        key = (*scope, config)
         with cls._SHARED_LOCK:
             gate = cls._SHARED_GATES.get(key)
             if gate is None:
-                gate = cls(name, **kwargs)
+                cooldown = cls._SHARED_COOLDOWNS.get(scope)
+                if cooldown is None:
+                    digest = sha256(repr(scope).encode("utf-8")).hexdigest()[:48]
+                    cooldown = _RequestCooldown(digest, cls.cooldown_store)
+                    cls._SHARED_COOLDOWNS[scope] = cooldown
+                gate = cls(name, _cooldown=cooldown, **kwargs)
                 cls._SHARED_GATES[key] = gate
                 if len(cls._SHARED_GATES) > 256:
                     cls._SHARED_GATES.pop(next(iter(cls._SHARED_GATES)))
@@ -127,6 +202,8 @@ class RequestGate:
             serial_requests: bool = True,
             max_requests_per_window: int = 0,
             request_window_seconds: float = 60.0,
+            *,
+            _cooldown: Optional[_RequestCooldown] = None,
     ):
         self._name = str(name or "搜索接口")
         self._request_interval = max(
@@ -144,8 +221,7 @@ class RequestGate:
         self._request_window_seconds = max(1.0, float(request_window_seconds or 60.0))
         self._request_history = deque()
         self._last_request_at = 0.0
-        self._cooldown_until = 0.0
-        self._cooldown_status = 0
+        self._cooldown = _cooldown if _cooldown is not None else _RequestCooldown()
         self._lock = threading.RLock()
         self._sequence_local = threading.local()
 
@@ -160,13 +236,11 @@ class RequestGate:
     @property
     def cooldown_remaining(self) -> float:
         """返回当前冷却剩余秒数，供调用方决定等待或快速失败。"""
-        with self._lock:
-            return max(0.0, self._cooldown_until - time.monotonic())
+        return self._cooldown.remaining(time.monotonic())[0]
 
     @property
     def cooldown_status(self) -> int:
-        with self._lock:
-            return self._cooldown_status if self._cooldown_until > time.monotonic() else 0
+        return self._cooldown.remaining(time.monotonic())[1]
 
     def run(self, request: Callable):
         """按串行配置执行请求；非串行模式只锁定限速槽分配。"""
@@ -293,23 +367,24 @@ class RequestGate:
                 - (now - self._request_history[expiry_index]),
                 0.0,
             )
-        cooldown_wait = max(self._cooldown_until - now, 0.0)
-        if cooldown_wait > 0:
-            if fail_on_cooldown or cooldown_wait > 3.0:
-                raise RequestGateCooldown(cooldown_wait, self._cooldown_status)
         interval_wait = 0.0
         if not getattr(self._sequence_local, "skip_interval", False):
             interval_wait = (
                     self._request_interval * random.uniform(1.0, 1.25)
                     - (now - self._last_request_at)
             )
-        wait_seconds = max(cooldown_wait, window_wait, interval_wait, 0.0)
-        deadline = time.monotonic() + wait_seconds
-        while wait_seconds > 0:
+        deadline = now + max(window_wait, interval_wait, 0.0)
+        while True:
+            now = time.monotonic()
+            cooldown_wait, status = self._cooldown.remaining(now)
+            if cooldown_wait > 0 and (fail_on_cooldown or cooldown_wait > 3.0):
+                raise RequestGateCooldown(cooldown_wait, status)
+            wait_seconds = max(cooldown_wait, deadline - now)
+            if wait_seconds <= 0:
+                return
             if cancel_check and cancel_check():
                 raise RequestGateCancelled("请求等待已停止")
             time.sleep(min(wait_seconds, 0.25))
-            wait_seconds = deadline - time.monotonic()
 
     def _prune_request_history_locked(self, now: float) -> None:
         while (
@@ -329,22 +404,12 @@ class RequestGate:
             self, seconds: int, status: int = 0, reason: str = "风险保护"
     ) -> None:
         """由协议层识别到软风控信号时主动开启共享冷却。"""
-        # 调用方可能透传服务端 Retry-After，这里只做上限保护，不截短服务端等待时长。
-        normalized_seconds = max(1, min(int(seconds or 1), 24 * 3600))
-        with self._lock:
-            cooldown_until = time.monotonic() + normalized_seconds
-            if cooldown_until >= self._cooldown_until:
-                self._cooldown_until = cooldown_until
-                self._cooldown_status = int(status or 0)
-        logger.warning(
-            f"{self._name} 触发{reason}，冷却 {normalized_seconds} 秒"
-        )
+        if seconds > 0 and self._cooldown.extend(seconds, status, type(self).cooldown_store):
+            logger.warning(f"{self._name} 触发{reason}，冷却 {seconds} 秒")
 
     def clear_cooldown(self) -> None:
         """重置冷却状态（例如在重新登录刷新成功后解除风控）。"""
-        with self._lock:
-            self._cooldown_until = 0.0
-            self._cooldown_status = 0
+        self._cooldown.clear(type(self).cooldown_store)
 
     def _apply_cooldown(self, response) -> None:
         status = int(getattr(response, "status_code", 0) or 0)
@@ -360,10 +425,8 @@ class RequestGate:
                     return
             except Exception:
                 return
-        retry_after = str(response.headers.get("retry-after") or "").strip()
-        try:
-            seconds = max(1, min(int(float(retry_after)), 3 * 60))
-        except (TypeError, ValueError):
+        seconds = retry_after_seconds(response.headers)
+        if seconds is None:
             seconds = 0
             if status == 429:
                 try:
@@ -376,21 +439,18 @@ class RequestGate:
                         body[:4096],
                         re.IGNORECASE,
                     )
-                    seconds = int(matched.group(1)) if matched else 0
-                except (TypeError, ValueError, UnicodeError):
+                    if matched:
+                        duration = int(matched[1])
+                        if isfinite(duration):
+                            seconds = duration
+                except (TypeError, ValueError, OverflowError):
                     seconds = 0
             if not seconds:
                 seconds = (
                     self._server_error_cooldown_seconds
                     if status >= 500 else self._risk_cooldown_seconds
                 )
-        cooldown_until = time.monotonic() + seconds
-        if cooldown_until >= self._cooldown_until:
-            self._cooldown_until = cooldown_until
-            self._cooldown_status = status
-        logger.warning(
-            f"{self._name} 触发 HTTP {status} 风控，冷却 {seconds} 秒"
-        )
+        self.activate_cooldown(seconds, status, reason=f" HTTP {status} 风控")
 
 
 class AccountActionGate:

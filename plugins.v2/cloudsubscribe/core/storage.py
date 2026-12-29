@@ -170,6 +170,14 @@ class CloudSubscribeDataStore:
         self.initialize()
         self.repositories.account.save_account(account_key, value)
 
+    def load_request_cooldown(self, identity: str) -> Dict[str, Any]:
+        self.initialize()
+        return self.repositories.meta.get(f"http:{identity}")
+
+    def save_request_cooldown(self, identity: str, value: Dict[str, Any]) -> None:
+        self.initialize()
+        self.repositories.meta.set(f"http:{identity}", value)
+
     def load_config(self) -> Dict[str, Any]:
         self.initialize()
         return self.repositories.config.load()

@@ -71,7 +71,7 @@ from .utils.cloudflare import (
     configure_cf_solver,
 )
 from .utils.file_parser import MediaFileParser
-from .utils.http_client import build_proxy_url, validate_proxy_address
+from .utils.http_client import RequestGate, build_proxy_url, validate_proxy_address
 
 _COMPONENT_TYPES = (
     PageApi,
@@ -461,6 +461,7 @@ class CloudSubscribe(_PluginBase):
                 store.save_config(dict(config))
             store.mark_config_migrated()
         stored_config = store.load_config()
+        RequestGate.cooldown_store = store
         self._apply_plugin_config(stored_config, reset_runtime=True)
 
     def _apply_plugin_config(
@@ -1126,6 +1127,8 @@ class CloudSubscribe(_PluginBase):
         try:
             store = self.__dict__.get("_cloudsubscribe_data_store")
             if store:
+                if RequestGate.cooldown_store is store:
+                    RequestGate.cooldown_store = None
                 store.close()
         except Exception as error:
             logger.debug(f"关闭插件独立数据库失败：{error}")
