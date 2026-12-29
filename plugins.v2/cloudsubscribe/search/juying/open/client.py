@@ -26,6 +26,7 @@ from ....utils.http_client import (
     normalize_proxies,
     request_error_summary,
     requests,
+    retry_after_seconds,
 )
 
 
@@ -52,7 +53,6 @@ class JuyingOpenAPIClient:
     _MAX_REQUESTS_PER_WINDOW = 55
     _REQUEST_WINDOW_SECONDS = 60.0
     _GLOBAL_INTERVAL = 1.05
-    _MAX_PENALTY_SECONDS = 7 * 24 * 3600
 
     _HEADERS = {
         "Accept": "application/json, text/plain, */*",
@@ -175,14 +175,6 @@ class JuyingOpenAPIClient:
                 ).strip()
         return code, message
 
-    @staticmethod
-    def _retry_after(response: requests.Response) -> int:
-        raw = str(response.headers.get("retry-after") or "").strip()
-        try:
-            return max(1, int(float(raw)))
-        except (TypeError, ValueError):
-            return 0
-
     def _handle_response(
             self, response: requests.Response, path: str
     ) -> Dict[str, Any]:
@@ -208,11 +200,13 @@ class JuyingOpenAPIClient:
                 403,
             )
         if status == 429:
-            retry_after = self._retry_after(response)
             if code == "api_key_cooldown":
-                seconds = min(
-                    retry_after or 3600, self._MAX_PENALTY_SECONDS
-                )
+                seconds = retry_after_seconds(response.headers)
+                if seconds is None:
+                    seconds = 3600
+                    self._request_gate.activate_cooldown(
+                        seconds, status=429, reason="聚影 API 调用保护"
+                    )
                 self._penalty_until = max(
                     self._penalty_until, time.monotonic() + seconds
                 )
@@ -227,11 +221,6 @@ class JuyingOpenAPIClient:
                     "juying_cooldown",
                     429,
                 )
-            # 服务端 Retry-After 优先且不截短，缺失或无效时才用默认退避。
-            seconds = retry_after or 60
-            self._request_gate.activate_cooldown(
-                seconds, status=429, reason="聚影 HTTP 429"
-            )
             raise JuyingOpenAPIError(
                 message or "聚影接口触发限流（HTTP 429），已暂停该渠道，稍后自动恢复",
                 "juying_rate_limited",

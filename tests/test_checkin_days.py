@@ -344,17 +344,28 @@ class TestJuyingRateLimitBackoff(unittest.TestCase):
 
     def test_retry_after_600_not_truncated(self):
         client = JuyingClient(api_key="test-personal-key", base_url="https://www.jying.top")
-        client._request_gate = MagicMock()
+        http = load_module("checkin_gate_test.http_client", os.path.join(
+            plugins_v2_path, "cloudsubscribe", "utils", "http_client.py"
+        ))
+        client._request_gate = http.RequestGate("聚影测试", request_interval=1)
         response = MagicMock()
         response.status_code = 429
         response.headers = {"content-type": "application/json", "retry-after": "600"}
         response.json.return_value = {"status": "error", "message": "请求过于频繁"}
 
-        with self.assertRaises(JuyingError):
-            client._handle_response(response, "/api/read/v1/movies/")
-
-        client._request_gate.activate_cooldown.assert_called_once()
-        self.assertEqual(client._request_gate.activate_cooldown.call_args[0][0], 600)
+        with patch.multiple(
+                mod_j, gated_idempotent_request=http.gated_idempotent_request,
+                RequestGateCooldown=http.RequestGateCooldown,
+                RequestGateCancelled=http.RequestGateCancelled,
+        ), patch.object(client, "_wait_min_interval"), patch.object(
+                client, "_session_request", return_value=response
+        ) as request:
+            for _ in range(2):
+                with self.assertRaises(JuyingError) as error:
+                    client._request("GET", "/api/read/v1/movies/")
+                self.assertEqual(error.exception.code, "juying_rate_limited")
+            request.assert_called_once()
+        self.assertAlmostEqual(client._request_gate.cooldown_remaining, 600, delta=1)
 
 
 class TestCheckinDaysCalculation(unittest.TestCase):

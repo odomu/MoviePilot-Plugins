@@ -72,11 +72,10 @@ class JuyingClient:
         self._get_data_func = get_data_func
         self._save_data_func = save_data_func
         self._lock = threading.RLock()
-        self._circuit_open_until = 0.0
         self._user_id_cache = 0
         self._request_gate = RequestGate.shared(
             "聚影",
-            f"{self.base_url}|{self.username.casefold()}|{self._proxies}",
+            f"{self.base_url}|{self.username.casefold()}",
             request_interval=request_interval,
             minimum_interval=1,
         )
@@ -168,7 +167,7 @@ class JuyingClient:
     def _ensure_available(self) -> None:
         if not self.username or not self.password:
             raise JuyingWebError("聚影账号或密码未配置", "juying_not_configured")
-        if self._circuit_open_until > time.monotonic():
+        if self._request_gate.cooldown_status == 429:
             raise JuyingWebError("聚影请求暂时受限，请稍后重试", "juying_rate_limited")
 
     @property
@@ -285,15 +284,6 @@ class JuyingClient:
                 **kwargs,
             )
         if response.status_code == 429:
-            retry_after = response.headers.get("retry-after") or ""
-            try:
-                seconds = max(1, int(float(retry_after)))
-            except (TypeError, ValueError):
-                seconds = 60
-            self._request_gate.activate_cooldown(
-                seconds, status=429, reason="聚影 HTTP 429"
-            )
-            self._circuit_open_until = time.monotonic() + seconds
             raise JuyingWebError("聚影请求过于频繁，已临时暂停该渠道", "juying_rate_limited")
         if response.status_code >= 400:
             message = ""
