@@ -553,7 +553,11 @@ class HDHiveSecurityProtocol:
             return ""
         if not isinstance(payload, dict):
             return ""
-        return str(payload.get("code") or payload.get("error_code") or "")
+        # 新响应的 code 可为 HTTP 状态码，具体原因在 error_code；兼容旧版字符串业务码。
+        code = str(payload.get("code") or "").strip()
+        if not code or code.isdigit():
+            return str(payload.get("error_code") or "").strip() or code
+        return code
 
     @classmethod
     def retry_action(cls, error_code: str) -> str:

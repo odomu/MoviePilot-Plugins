@@ -765,6 +765,9 @@ class HDHiveClient:
             if retry and response.status_code == 401:
                 error_code = self._security.response_error_code(response)
                 if error_code == "session_user_mismatch":
+                    if not require_login:
+                        # 登录请求本身不能再次触发登录。
+                        return response
                     self._authenticated = False
                     self._session.cookies.clear()
                     self._bind_secret = ""
